@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Live Sketch Studio v5 — 실시간 스크립트 드로잉 화이트보드</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Gaegu:wght@400;700&family=JetBrains+Mono:wght@400;500&family=Noto+Sans+KR:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css?v=5" />
+</head>
+<body class="theme-white">
+  <div id="app" class="app-shell">
+    <!-- Main Infinite Whiteboard Stage -->
+    <main class="stage-wrap" id="stageWrap">
+      <canvas id="boardCanvas"></canvas>
+
+      <!-- Floating Top Live Status Orb (Inspired by live voice sketch orb) -->
+      <div class="live-orb-cluster" id="orbCluster">
+        <button class="orb-btn" id="orbMicBtn" title="클릭하여 Nemotron 실시간 마이크 시작/중지 (Alt+M)">
+          <span class="orb-ring"></span>
+          <span class="orb-core">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
+              <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+              <line x1="12" x2="12" y1="19" y2="22"/>
+            </svg>
+          </span>
+        </button>
+        <div class="orb-pill" id="orbPill">
+          <span class="status-dot" id="statusDot"></span>
+          <span class="orb-label" id="orbLabel">준비 중...</span>
+          <span class="queue-pill hidden" id="queuePill">대기 0</span>
+          <button class="pill-mini-btn hidden" id="flushNowBtn" title="현재 인식 문장을 지금 바로 그리기">바로 그리기</button>
+        </div>
+        <div class="partial-caption hidden" id="partialCaption"></div>
+      </div>
+
+      <!-- Top-Left Minimal Brand & Status Chips -->
+      <div class="stage-top-left hud-chrome">
+        <div class="brand-chip">
+          <span class="brand-mark"></span>
+          <strong>Live Sketch Studio v5</strong>
+        </div>
+        <div class="engine-badges">
+          <span class="badge" id="badgeStt">STT: 로딩 중</span>
+          <span class="badge" id="badgeCli">CLI: 연결 중</span>
+        </div>
+      </div>
+
+      <!-- Top-Right Quick View Controls -->
+      <div class="stage-top-right hud-chrome">
+        <div class="theme-pills" role="group" aria-label="캔버스 테마">
+          <button class="icon-chip active" data-theme="white" title="화이트보드">화이트</button>
+          <button class="icon-chip" data-theme="dot" title="도트 노트">도트</button>
+          <button class="icon-chip" data-theme="dark" title="다크 칠판">칠판</button>
+        </div>
+        <button class="icon-btn" id="btnBroadcast" title="방송/녹화 클린 모드 (F)">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
+        </button>
+        <button class="icon-btn" id="btnTogglePanel" title="스튜디오 패널 열기/닫기">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/></svg>
+        </button>
+      </div>
+
+      <!-- Exit Broadcast Mode subtle pill -->
+      <button class="broadcast-exit-btn hidden" id="btnExitBroadcast">ESC / F · 컨트롤 보이기</button>
+
+      <!-- Resume Auto-Follow Camera Pill -->
+      <button class="follow-pill hidden" id="btnResumeFollow">↓ 펜 따라가기 재개</button>
+
+      <!-- Bottom Floating Quick Prompt & Canvas Action Dock -->
+      <div class="bottom-dock hud-chrome">
+        <button class="dock-mic-btn" id="dockMicBtn" title="Nemotron 실시간 마이크 켜기/끄기">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
+            <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+            <line x1="12" x2="12" y1="19" y2="22"/>
+          </svg>
+        </button>
+        <form id="quickPromptForm" class="quick-form">
+          <input
+            type="text"
+            id="quickPromptInput"
+            placeholder="말로 하거나 여기에 한 줄 입력 후 Enter — 바로 실시간으로 그려드립니다..."
+            autocomplete="off"
+          />
+          <button type="submit" class="send-btn" id="quickSendBtn">그리기</button>
+        </form>
+        <div class="dock-divider"></div>
+        <div class="dock-actions">
+          <button class="dock-icon" id="btnToggleIds" title="캔버스에 객체 ID 배지 표시/숨기기">ID</button>
+          <button class="dock-icon" id="btnZoomReset" title="배율 초기화 (100%)">100%</button>
+          <button class="dock-icon" id="btnReplay" title="처음부터 애니메이션 리플레이">리플레이</button>
+          <button class="dock-icon" id="btnExportPng" title="전체 무한 보드 PNG 저장">PNG</button>
+          <button class="dock-icon" id="btnExportSvg" title="벡터 SVG 저장">SVG</button>
+          <button class="dock-icon danger" id="btnClearBoard" title="화이트보드 지우기">지우기</button>
+        </div>
+      </div>
+    </main>
+
+    <!-- Right Collapsible Studio Control Panel -->
+    <aside class="studio-panel" id="studioPanel">
+      <div class="panel-tabs">
+        <button class="tab-btn active" data-tab="voice">음성 · 라이브</button>
+        <button class="tab-btn" data-tab="script">대본 재생</button>
+        <button class="tab-btn" data-tab="ndjson">객체 · 스크립트</button>
+        <button class="tab-btn" data-tab="settings">엔진 설정</button>
+      </div>
+
+      <!-- TAB 1: Live Voice (Nemotron) & Transcript Feed -->
+      <section class="tab-pane active" id="pane-voice">
+        <div class="card">
+          <div class="card-head">
+            <h3>Nemotron 3.5 실시간 음성 인식</h3>
+            <span class="tag tag-green" id="sttEngineTag">560ms INT8</span>
+          </div>
+          <p class="muted">브라우저 마이크로 말하면 로컬 NVIDIA Nemotron 3.5 모델이 한국어를 실시간 스트리밍 인식하고, CLI가 즉시 캔버스에 그립니다.</p>
+
+          <div class="mic-controls">
+            <button class="primary-btn full" id="panelMicBtn">실시간 마이크 시작</button>
+            <div class="level-meter"><div class="level-fill" id="micLevelFill"></div></div>
+          </div>
+
+          <div class="row-2 mt-sm">
+            <label class="field">
+              <span>인식 언어</span>
+              <select id="selectSttLang">
+                <option value="ko" selected>한국어 (ko)</option>
+                <option value="auto">자동 감지 (auto)</option>
+                <option value="en">영어 (en)</option>
+                <option value="ja">일본어 (ja)</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>지연 모드 (Chunk)</span>
+              <select id="selectSttChunk">
+                <option value="560" selected>560ms (v5 표준)</option>
+                <option value="160">160ms (초저지연)</option>
+              </select>
+            </label>
+          </div>
+
+          <label class="field mt-sm">
+            <span>마이크 경로</span>
+            <select id="selectMicSource">
+              <option value="browser" selected>브라우저 마이크 (40ms PCM · 권장)</option>
+              <option value="local">PC 로컬 장치 (sounddevice)</option>
+            </select>
+          </label>
+
+          <div class="field mt-sm hidden" id="localDeviceWrap">
+            <span>PC 입력 장치</span>
+            <select id="selectLocalDevice"></select>
+          </div>
+
+          <div class="row-2 mt-sm">
+            <button class="secondary-btn" id="btnTestKoWav">한국어 WAV 테스트</button>
+            <button class="secondary-btn" id="btnInstantShowcase">0초 즉시 시연</button>
+          </div>
+        </div>
+
+        <div class="card grow-card">
+          <div class="card-head">
+            <h3>실시간 발화 · 드로잉 기록</h3>
+            <span class="muted small" id="opsCounter">0 ops</span>
+          </div>
+          <div class="feed-list" id="transcriptFeed">
+            <div class="empty-hint">음성이나 텍스트를 입력하면 여기에 실시간 인식 내용과 CLI 응답 속도가 기록됩니다.</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: Narration Script Player -->
+      <section class="tab-pane" id="pane-script">
+        <div class="card">
+          <div class="card-head">
+            <h3>대본 자동 진행 플레이어</h3>
+            <span class="tag">줄 단위 실시간 생성</span>
+          </div>
+          <label class="field">
+            <span>샘플 대본 불러오기</span>
+            <select id="selectDemoScript"></select>
+          </label>
+          <label class="field mt-sm">
+            <span>대본 내용 (빈 줄 또는 줄바꿈으로 구간 구분)</span>
+            <textarea id="scriptTextarea" rows="8" placeholder="여기에 강의·유튜브 대본을 붙여넣으세요. 각 줄이 순서대로 CLI에 전달되어 실시간으로 그려집니다."></textarea>
+          </label>
+          <div class="row-between mt-sm">
+            <label class="inline-range">
+              <span>진행 간격: <strong id="scriptIntervalVal">7.0초</strong></span>
+              <input type="range" id="scriptInterval" min="3" max="15" step="0.5" value="7" />
+            </label>
+          </div>
+          <div class="row-3 mt-sm">
+            <button class="primary-btn" id="btnScriptPlay">자동 재생</button>
+            <button class="secondary-btn" id="btnScriptStep">다음 1줄</button>
+            <button class="secondary-btn" id="btnScriptReset">처음으로</button>
+          </div>
+        </div>
+
+        <div class="card grow-card">
+          <div class="card-head">
+            <h3>대본 구간 큐</h3>
+            <span class="muted small" id="scriptProgressLabel">0 / 0</span>
+          </div>
+          <div class="beat-list" id="scriptBeatList"></div>
+        </div>
+      </section>
+
+      <!-- TAB 3: Live Object Inspector & Direct NDJSON Drawing Script Editor -->
+      <section class="tab-pane" id="pane-ndjson">
+        <div class="card obj-inspector-card">
+          <div class="card-head">
+            <h3>객체 관리 (ID · 수정 · 삭제)</h3>
+            <div class="mini-group">
+              <button class="tiny-btn" id="btnPanelToggleIds">ID 표시</button>
+              <span class="muted small" id="objCountBadge">0개</span>
+            </div>
+          </div>
+          <p class="muted small">객체를 클릭해 위치·색상·텍스트를 직접 수정/삭제하거나, 음성/입력창에 <code>#id</code>를 말해 AI로 수정하세요.</p>
+          <div class="obj-list" id="objectList">
+            <div class="empty-hint">그려진 객체가 없습니다.</div>
+          </div>
+          <div class="obj-edit-box hidden" id="objEditBox">
+            <div class="obj-edit-head">
+              <strong id="objEditTargetLabel">#obj_1</strong>
+              <button class="tiny-btn" id="btnCloseObjEdit">닫기</button>
+            </div>
+            <label class="field mt-xs">
+              <span>텍스트 / 제목</span>
+              <input type="text" id="objEditText" placeholder="새 텍스트 입력..." />
+            </label>
+            <div class="row-2 mt-xs">
+              <label class="field">
+                <span>색상</span>
+                <input type="color" id="objEditColor" value="#18181b" class="color-input" />
+              </label>
+              <div class="field">
+                <span>크기 · 이동</span>
+                <div class="nudge-bar">
+                  <button type="button" class="tiny-btn" data-nudge="-40,0" title="왼쪽 40px">←</button>
+                  <button type="button" class="tiny-btn" data-nudge="0,-40" title="위 40px">↑</button>
+                  <button type="button" class="tiny-btn" data-nudge="0,40" title="아래 40px">↓</button>
+                  <button type="button" class="tiny-btn" data-nudge="40,0" title="오른쪽 40px">→</button>
+                  <button type="button" class="tiny-btn" data-scale="0.85" title="축소">－</button>
+                  <button type="button" class="tiny-btn" data-scale="1.18" title="확대">＋</button>
+                </div>
+              </div>
+            </div>
+            <div class="row-2 mt-xs">
+              <button class="primary-btn" id="btnApplyObjEdit">수정 적용</button>
+              <button class="secondary-btn danger-btn" id="btnDeleteSelectedObj">객체 삭제</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card grow-card">
+          <div class="card-head">
+            <h3>NDJSON 드로잉 스크립트</h3>
+            <div class="mini-group">
+              <button class="tiny-btn" id="btnCopyNdjson">복사</button>
+              <button class="tiny-btn" id="btnDownloadJsonl">저장</button>
+              <label class="tiny-btn file-label">불러오기<input type="file" id="inputLoadJsonl" accept=".jsonl,.json,.txt" hidden /></label>
+            </div>
+          </div>
+          <p class="muted small"><code>update</code> / <code>delete</code> 명령어도 바로 실행할 수 있습니다. (API: <code>PATCH/DELETE /api/objects/{id}</code>)</p>
+          <textarea id="ndjsonEditor" class="code-editor" spellcheck="false" placeholder='{"op":"text","id":"t1","x":80,"y":80,"text":"제목","size":36,"bold":true}&#10;{"op":"update","id":"t1","color":"#dc2626","text":"수정된 제목"}&#10;{"op":"delete","id":"t1"}'></textarea>
+          <div class="row-2 mt-sm">
+            <button class="primary-btn" id="btnRunNdjson">스크립트 실행 (덮어쓰기)</button>
+            <button class="secondary-btn" id="btnAppendNdjson">현재 보드에 추가/적용</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: CLI & Visual Settings -->
+      <section class="tab-pane" id="pane-settings">
+        <div class="card">
+          <div class="card-head">
+            <h3>AI CLI 드로잉 엔진</h3>
+            <span class="tag" id="cliStatusTag">연결 확인</span>
+          </div>
+          <label class="field">
+            <span>CLI 공급자</span>
+            <select id="selectCliProvider">
+              <option value="agy" selected>Antigravity CLI (agy · Gemini Neon 영구 스트리밍 · 권장)</option>
+              <option value="gemini">Gemini CLI (@google/gemini-cli · stream-json)</option>
+              <option value="codex-app">Codex App-Server (영구 스트리밍)</option>
+              <option value="codex-exec">Codex Exec (단발 실행)</option>
+              <option value="claude">Claude CLI (claude -p)</option>
+              <option value="custom">커스텀 CLI 명령</option>
+            </select>
+          </label>
+          <label class="field mt-sm">
+            <span>모델</span>
+            <select id="selectCliModel"></select>
+          </label>
+          <div class="row-2 mt-sm">
+            <label class="field">
+              <span>추론 강도 (Effort)</span>
+              <select id="selectCliEffort">
+                <option value="low" selected>low (가장 빠름 · 권장)</option>
+                <option value="medium">medium</option>
+                <option value="high">high</option>
+                <option value="xhigh">xhigh</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>드로잉 스타일</span>
+              <select id="selectDrawStyle">
+                <option value="sketch" selected>손그림 스케치</option>
+                <option value="lecture">강의 판서</option>
+                <option value="clean">깔끔한 다이어그램</option>
+              </select>
+            </label>
+          </div>
+          <label class="field mt-sm hidden" id="customCmdWrap">
+            <span>커스텀 CLI 명령 (stdin 프롬프트 → stdout NDJSON)</span>
+            <input type="text" id="inputCustomCmd" placeholder='예: my-cli --stream' />
+          </label>
+          <button class="primary-btn full mt-sm" id="btnSaveSettings">CLI 설정 적용</button>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3>펜 · 캔버스 렌더링 옵션</h3>
+          </div>
+          <label class="inline-range">
+            <span>드로잉 속도: <strong id="speedVal">1.3x</strong></span>
+            <input type="range" id="rangeSpeed" min="0.4" max="4.0" step="0.1" value="1.3" />
+          </label>
+          <label class="switch-row mt-sm">
+            <span>손그림 미세 질감 (Organic Wobble)</span>
+            <input type="checkbox" id="chkSketchy" checked />
+          </label>
+          <label class="switch-row">
+            <span>실시간 펜촉 커서 표시</span>
+            <input type="checkbox" id="chkPenTip" checked />
+          </label>
+          <label class="switch-row">
+            <span>손글씨 폰트 (Gaegu) 사용</span>
+            <input type="checkbox" id="chkHandFont" />
+          </label>
+          <label class="switch-row">
+            <span>새 그림 자동 스크롤 추적</span>
+            <input type="checkbox" id="chkAutoFollow" checked />
+          </label>
+        </div>
+      </section>
+    </aside>
+  </div>
+
+  <div id="toastStack" class="toast-stack"></div>
+
+  <script>window.CLIENT_VERSION = "2026.12.28.5-v5";</script>
+  <script src="/static/renderer.js?v=5"></script>
+  <script src="/static/audio.js?v=5"></script>
+  <script src="/static/app.js?v=5"></script>
+</body>
+</html>

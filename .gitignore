@@ -1,0 +1,21 @@
+# Python virtual environments & caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+
+# Downloaded local ASR models (large binaries)
+models/
+*.onnx
+*.bin
+*.pt
+*.wav
+
+# Logs, OS & editor temp files
+*.log
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
