@@ -74,3 +74,16 @@ curl -X PATCH http://127.0.0.1:8766/api/objects/ring_1 \
 # 3. 기존 객체 삭제 (그룹 전체 삭제는 ?is_group=true)
 curl -X DELETE http://127.0.0.1:8766/api/objects/ring_1
 ```
+
+---
+
+## License
+
+이 저장소의 소스 코드는 **[MIT License](LICENSE)** 를 따릅니다.
+
+### Third-Party Models & Tools Notice
+저장소에 포함되지 않고 실행 시 별도로 다운로드·연동하는 외부 모델과 도구는 각 제공자의 라이선스 및 이용약관이 적용됩니다.
+- **NVIDIA Nemotron 3.5 ASR Streaming 0.6B** (`scripts/download_models.py`로 별도 다운로드): **OpenMDW-1.1**
+- **sherpa-onnx**: **Apache License 2.0**
+- **외부 AI CLI** (`agy`, `@google/gemini-cli`, `codex`, `claude`): 각 제공사의 Terms of Service 준수
+
