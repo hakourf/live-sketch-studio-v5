@@ -10,7 +10,9 @@ from pathlib import Path
 from typing import Dict, Optional
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-MODELS_DIR = PROJECT_ROOT.parent / "live-sketch-studio" / "models"
+_LOCAL_MODELS_DIR = PROJECT_ROOT / "models"
+_SHARED_MODELS_DIR = PROJECT_ROOT.parent / "live-sketch-studio" / "models"
+MODELS_DIR = _LOCAL_MODELS_DIR if _LOCAL_MODELS_DIR.exists() else (_SHARED_MODELS_DIR if _SHARED_MODELS_DIR.exists() else _LOCAL_MODELS_DIR)
 FRONTEND_DIR = PROJECT_ROOT / "frontend"
 
 DEFAULT_NEMOTRON_DIR = MODELS_DIR / "nemotron-3.5-asr-streaming-0.6b-560ms-int8"
