@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Gaegu:wght@400;700&family=JetBrains+Mono:wght@400;500&family=Noto+Sans+KR:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=5" />
+  <link rel="stylesheet" href="/static/styles.css?v=7" />
 </head>
 <body class="theme-white">
   <div id="app" class="app-shell">
@@ -63,11 +63,85 @@
         </button>
       </div>
 
+      <!-- Floating Left Whiteboard Drawing Toolbar (Tools + Ink Styles) -->
+      <div class="draw-toolbar hud-chrome" id="drawToolbar" role="toolbar" aria-label="드로잉 도구">
+        <button type="button" class="draw-tool-btn active" data-tool="select" title="선택 · 이동 · 크기/곡률 조절 (V)">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m4 4 7 17 2.5-6.5L20 12 4 4Z"/></svg>
+        </button>
+        <button type="button" class="draw-tool-btn" data-tool="pen" title="자유 드로잉 · 펜 (P)">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
+        </button>
+        <button type="button" class="draw-tool-btn" data-tool="line" title="직선 · 그린 뒤 주황 점으로 곡선 변형 가능 (L)">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="5" y1="19" x2="19" y2="5"/></svg>
+        </button>
+        <button type="button" class="draw-tool-btn" data-tool="curve" title="자유 곡선 · 제어점으로 자유롭게 구부리기 (C)">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 18 Q 10 3 20 12"/><circle cx="11" cy="9" r="2.2" fill="#f97316" stroke="none"/></svg>
+        </button>
+        <button type="button" class="draw-tool-btn" data-tool="arrow" title="화살표 · 주황 점으로 곡선 화살표로 자유 변형 (A)">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="19" x2="19" y2="5"/><polyline points="11 5 19 5 19 13"/></svg>
+        </button>
+        <button type="button" class="draw-tool-btn" data-tool="rect" title="사각형 · Shift 누르면 정사각형 (R)">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="16" height="14" rx="2.5"/></svg>
+        </button>
+        <button type="button" class="draw-tool-btn" data-tool="ellipse" title="원 / 타원 · Shift 누르면 정원 (O)">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="12" rx="8.5" ry="6.5"/></svg>
+        </button>
+        <button type="button" class="draw-tool-btn" data-tool="text" title="텍스트 추가 · 캔버스 클릭 후 입력 (T)">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="5 7 5 5 19 5 19 7"/><line x1="12" y1="5" x2="12" y2="19"/><line x1="9" y1="19" x2="15" y2="19"/></svg>
+        </button>
+
+        <div class="draw-toolbar-sep"></div>
+
+        <div class="draw-swatch-grid" aria-label="선 색상">
+          <button type="button" class="draw-swatch active" data-color="#18181b" style="background:#18181b" title="검정"></button>
+          <button type="button" class="draw-swatch" data-color="#dc2626" style="background:#dc2626" title="빨강"></button>
+          <button type="button" class="draw-swatch" data-color="#2563eb" style="background:#2563eb" title="파랑"></button>
+          <button type="button" class="draw-swatch" data-color="#059669" style="background:#059669" title="초록"></button>
+          <button type="button" class="draw-swatch" data-color="#ea580c" style="background:#ea580c" title="주황"></button>
+          <button type="button" class="draw-swatch" data-color="#7c3aed" style="background:#7c3aed" title="보라"></button>
+        </div>
+        <input type="color" id="drawCustomColor" class="draw-custom-color" value="#18181b" title="사용자 지정 색상" />
+
+        <div class="draw-toolbar-sep"></div>
+
+        <button type="button" class="draw-opt-btn" id="btnDrawWidth" title="선 굵기 전환 (보통 3.5px)">
+          <span class="width-dot" id="drawWidthDot" style="width:7px;height:7px"></span>
+        </button>
+        <button type="button" class="draw-opt-btn" id="btnDrawFill" title="도형 내부 연한 채우기 켜기/끄기">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="3"/></svg>
+        </button>
+        <button type="button" class="draw-opt-btn" id="btnDrawDashed" title="점선 스타일 켜기/끄기">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-dasharray="4 3" stroke-linecap="round"><line x1="3" y1="12" x2="21" y2="12"/></svg>
+        </button>
+      </div>
+
       <!-- Exit Broadcast Mode subtle pill -->
       <button class="broadcast-exit-btn hidden" id="btnExitBroadcast">ESC / F · 컨트롤 보이기</button>
 
       <!-- Resume Auto-Follow Camera Pill -->
       <button class="follow-pill hidden" id="btnResumeFollow">↓ 펜 따라가기 재개</button>
+
+      <!-- Floating Direct-Manipulation Selection Bar (tracks selected canvas object) -->
+      <div class="canvas-sel-bar hidden" id="canvasSelectionBar" role="toolbar" aria-label="선택 객체 도구">
+        <span class="sel-bar-id" id="selBarId">#obj_1</span>
+        <button type="button" class="sel-bar-btn hidden" id="selBarGroupBtn" title="같은 그룹 전체를 함께 이동/크기 조절">그룹 전체</button>
+        <button type="button" class="sel-bar-btn hidden" id="selBarArrowBtn" title="화살촉 켜기/끄기 (직선 ↔ 화살표)">화살촉</button>
+        <button type="button" class="sel-bar-btn hidden" id="selBarStraightBtn" title="구부린 곡선을 직선으로 펴기">직선화</button>
+        <button type="button" class="sel-bar-btn hidden" id="selBarDashBtn" title="점선 / 실선 전환">점선</button>
+        <input type="color" class="sel-bar-color" id="selBarColor" value="#18181b" title="색상 즉시 변경" />
+        <button type="button" class="sel-bar-btn" id="selBarEditBtn" title="텍스트 직접 수정 (더블클릭 · 고유명사 자동 기억)">텍스트 수정</button>
+        <button type="button" class="sel-bar-btn danger" id="selBarDeleteBtn" title="선택 객체 삭제 (Delete)">삭제</button>
+      </div>
+
+      <!-- Floating Inline Canvas Text Editor (double-click any object to fix text & teach glossary) -->
+      <div class="inline-text-editor hidden" id="inlineTextEditor">
+        <div class="inline-editor-row">
+          <input type="text" id="inlineTextInput" placeholder="텍스트 수정 (고유명사 오인식 자동 학습)..." autocomplete="off" />
+          <button type="button" class="inline-save-btn" id="inlineTextSave">적용</button>
+          <button type="button" class="inline-cancel-btn" id="inlineTextCancel">취소</button>
+        </div>
+        <div class="inline-editor-hint">Enter: 수정 적용 + 고유명사 자동 기억 · Esc: 취소</div>
+      </div>
 
       <!-- Bottom Floating Quick Prompt & Canvas Action Dock -->
       <div class="bottom-dock hud-chrome">
@@ -82,7 +156,7 @@
           <input
             type="text"
             id="quickPromptInput"
-            placeholder="말로 하거나 여기에 한 줄 입력 후 Enter — 바로 실시간으로 그려드립니다..."
+            placeholder="말로 하거나 입력 후 Enter · 캔버스 객체 클릭해 이동/크기조절, 더블클릭해 텍스트 교정"
             autocomplete="off"
           />
           <button type="submit" class="send-btn" id="quickSendBtn">그리기</button>
@@ -102,10 +176,11 @@
     <!-- Right Collapsible Studio Control Panel -->
     <aside class="studio-panel" id="studioPanel">
       <div class="panel-tabs">
-        <button class="tab-btn active" data-tab="voice">음성 · 라이브</button>
-        <button class="tab-btn" data-tab="script">대본 재생</button>
-        <button class="tab-btn" data-tab="ndjson">객체 · 스크립트</button>
-        <button class="tab-btn" data-tab="settings">엔진 설정</button>
+        <button class="tab-btn active" data-tab="voice">음성</button>
+        <button class="tab-btn" data-tab="script">대본</button>
+        <button class="tab-btn" data-tab="ndjson">객체</button>
+        <button class="tab-btn" data-tab="glossary">사전 <span class="tab-badge hidden" id="glossaryTabBadge">0</span></button>
+        <button class="tab-btn" data-tab="settings">설정</button>
       </div>
 
       <!-- TAB 1: Live Voice (Nemotron) & Transcript Feed -->
@@ -273,7 +348,53 @@
         </div>
       </section>
 
-      <!-- TAB 4: CLI & Visual Settings -->
+      <!-- TAB 4: Proper Noun Glossary & Auto-Learn Correction Memory -->
+      <section class="tab-pane" id="pane-glossary">
+        <div class="card">
+          <div class="card-head">
+            <h3>고유명사 · 용어 교정 사전</h3>
+            <span class="tag tag-green" id="glossaryCountTag">0개</span>
+          </div>
+          <p class="muted">인명·회사명·전문용어가 잘못 인식됐을 때 캔버스나 발화 기록에서 수정하면 자동으로 기억해 이후 음성 인식과 AI 드로잉에 일관되게 반영합니다.</p>
+
+          <label class="switch-row mt-sm">
+            <span>텍스트 수정 시 오인식 단어 자동 학습</span>
+            <input type="checkbox" id="chkAutoLearnGlossary" checked />
+          </label>
+
+          <form id="glossaryAddForm" class="mt-sm">
+            <label class="field">
+              <span>정확한 고유명사 / 표기 (필수)</span>
+              <input type="text" id="inputGlossaryCanonical" placeholder="예: 라이엇 게임즈, 앤트로픽, 홍길동" autocomplete="off" />
+            </label>
+            <label class="field mt-xs">
+              <span>자주 오인식되는 표현 (쉼표로 구분 · 선택)</span>
+              <input type="text" id="inputGlossaryAliases" placeholder="예: 라이어 게임즈, 라이어게임즈" autocomplete="off" />
+            </label>
+            <label class="field mt-xs">
+              <span>맥락 메모 (선택 · AI 참고용)</span>
+              <input type="text" id="inputGlossaryNote" placeholder="예: 게임 개발사, 인물 이름" autocomplete="off" />
+            </label>
+            <label class="switch-row mt-xs">
+              <span>현재 보드의 오인식 텍스트에도 즉시 반영</span>
+              <input type="checkbox" id="chkGlossaryReplaceBoard" checked />
+            </label>
+            <button type="submit" class="primary-btn full mt-xs" id="btnAddGlossary">용어 등록</button>
+          </form>
+        </div>
+
+        <div class="card grow-card">
+          <div class="card-head">
+            <h3>기억된 고유명사 목록</h3>
+            <span class="muted small">로컬 자동 저장</span>
+          </div>
+          <div class="glossary-list" id="glossaryList">
+            <div class="empty-hint">등록되거나 자동 학습된 고유명사가 아직 없습니다.<br/>캔버스 글자를 더블클릭해 수정하면 여기에 자동 기록됩니다.</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 5: CLI & Visual Settings -->
       <section class="tab-pane" id="pane-settings">
         <div class="card">
           <div class="card-head">
@@ -352,9 +473,9 @@
 
   <div id="toastStack" class="toast-stack"></div>
 
-  <script>window.CLIENT_VERSION = "2026.12.28.5-v5";</script>
-  <script src="/static/renderer.js?v=5"></script>
-  <script src="/static/audio.js?v=5"></script>
-  <script src="/static/app.js?v=5"></script>
+  <script>window.CLIENT_VERSION = "2026.12.31.7-v5";</script>
+  <script src="/static/renderer.js?v=7"></script>
+  <script src="/static/audio.js?v=7"></script>
+  <script src="/static/app.js?v=7"></script>
 </body>
 </html>

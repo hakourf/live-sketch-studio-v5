@@ -8,7 +8,7 @@ import logging
 import tempfile
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -17,8 +17,9 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from .cli_director import CLIDrawingDirector
-from .config import AppConfig, FRONTEND_DIR, NEMOTRON_PROFILES
+from .config import AppConfig, FRONTEND_DIR, NEMOTRON_PROFILES, PROJECT_ROOT
 from .demo_scripts import DEMO_SCRIPTS, INSTANT_SHOWCASE_NDJSON
+from .glossary import GlossaryStore
 from .protocol import BoardState, NDJSONStreamParser, normalize_op
 from .stt_nemotron import (
     LocalMicCapture,
@@ -32,7 +33,7 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
-FRONTEND_VERSION = "2026.12.28.5-v5"
+FRONTEND_VERSION = "2026.12.31.7-v5"
 
 logger = logging.getLogger("live_sketch.server")
 
@@ -51,6 +52,24 @@ class DirectDrawRequest(BaseModel):
 class ObjectUpdateRequest(BaseModel):
     patch: Dict[str, Any]
     is_group: bool = False
+    learn_glossary: bool = True
+
+
+class GlossaryAddRequest(BaseModel):
+    canonical: str
+    aliases: List[str] = []
+    note: str = ""
+    replace_on_board: bool = True
+
+
+class GlossarySettingsRequest(BaseModel):
+    auto_learn: bool = True
+
+
+class TranscriptCorrectionRequest(BaseModel):
+    old_text: str
+    new_text: str
+    update_board: bool = True
 
 
 class ConfigPatch(BaseModel):
@@ -70,6 +89,7 @@ class SessionHub:
     def __init__(self, config: AppConfig) -> None:
         self.config = config
         self.board = BoardState(canvas_width=config.canvas_width)
+        self.glossary = GlossaryStore(PROJECT_ROOT / "data" / "glossary.json")
         self.stt_engine = NemotronStreamingEngine(
             model_dir=config.nemotron_dir,
             language=config.stt_language,
@@ -178,6 +198,8 @@ class SessionHub:
                     utterance = " ".join(merged_texts).strip()
                     if not utterance:
                         continue
+                    if src == "voice":
+                        utterance, _ = self.glossary.apply_to_text(utterance)
 
                     self._is_drawing = True
                     self.board.transcript_history.append(utterance)
@@ -193,11 +215,13 @@ class SessionHub:
                     )
 
                     metrics_holder: Dict[str, Any] = {}
+                    glossary_ctx = self.glossary.build_prompt_context()
                     try:
                         async for op in self.director.stream_ops(
                             utterance=utterance,
                             board=self.board,
                             source=src,
+                            glossary_context=glossary_ctx,
                             on_metric=lambda m: metrics_holder.update(m),
                         ):
                             await self.broadcast({"type": "draw_op", "op": op})
@@ -242,7 +266,35 @@ class SessionHub:
                 await asyncio.sleep(pacing_ms / 1000.0)
         return count
 
-    async def update_object(self, target: str, patch: Dict[str, Any], is_group: bool = False) -> Optional[Dict[str, Any]]:
+    async def add_manual_op(
+        self,
+        raw_op: Dict[str, Any],
+        instant: bool = True,
+        select: bool = False,
+    ) -> Optional[Dict[str, Any]]:
+        """Record a user-drawn manual shape/curve/arrow/freehand op and broadcast immediately."""
+        norm = normalize_op(raw_op)
+        if norm is None:
+            return None
+        recorded = self.board.record_op(norm)
+        if recorded is not None:
+            await self.broadcast(
+                {
+                    "type": "draw_op",
+                    "op": recorded,
+                    "instant": instant,
+                    "select": select,
+                }
+            )
+        return recorded
+
+    async def update_object(
+        self,
+        target: str,
+        patch: Dict[str, Any],
+        is_group: bool = False,
+        learn_glossary: bool = True,
+    ) -> Optional[Dict[str, Any]]:
         raw: Dict[str, Any] = {"op": "update", "patch": patch}
         if is_group:
             raw["group"] = target
@@ -251,10 +303,95 @@ class SessionHub:
         norm = normalize_op(raw)
         if norm is None:
             return None
+
+        # Capture previous text before mutating so user typo/proper-noun edits auto-learn into glossary
+        before_texts: List[Tuple[str, str]] = []
+        if learn_glossary and isinstance(patch, dict) and ("text" in patch or "title" in patch):
+            indices = self.board._find_matching_indices(ids=norm.get("ids"), group=norm.get("group"))
+            for idx in indices:
+                existing = self.board.ops[idx]
+                kind = existing.get("op")
+                old_val = str(existing.get("title") or "") if kind == "section" else str(existing.get("text") or "")
+                new_val = str(patch.get("title") if kind == "section" and "title" in patch else patch.get("text", "")).strip()
+                if old_val and new_val and old_val != new_val:
+                    before_texts.append((old_val, new_val))
+
         recorded = self.board.record_op(norm)
         if recorded is not None:
             await self.broadcast({"type": "draw_op", "op": recorded})
+            if before_texts:
+                all_learned: List[Dict[str, str]] = []
+                for old_val, new_val in before_texts:
+                    for w, r in self.glossary.learn_from_edit(old_val, new_val):
+                        all_learned.append({"wrong": w, "right": r})
+                if all_learned:
+                    await self.broadcast(
+                        {
+                            "type": "glossary_updated",
+                            "glossary": self.glossary.to_dict(),
+                            "learned": all_learned,
+                        }
+                    )
         return recorded
+
+    async def apply_pairs_to_board(self, pairs: List[Tuple[str, str]]) -> int:
+        """Retroactively update any existing whiteboard objects containing corrected aliases."""
+        if not pairs:
+            return 0
+        updated_count = 0
+        for obj in list(self.board.ops):
+            oid = str(obj.get("id") or "")
+            if not oid:
+                continue
+            kind = obj.get("op")
+            field = "title" if kind == "section" else "text"
+            cur = str(obj.get(field) or "")
+            if not cur:
+                continue
+            nxt = cur
+            for wrong, right in pairs:
+                nxt = self.glossary.apply_single_pair(nxt, wrong, right)
+            if nxt != cur:
+                res = await self.update_object(oid, {field: nxt}, is_group=False, learn_glossary=False)
+                if res is not None:
+                    updated_count += 1
+        return updated_count
+
+    async def correct_transcript(
+        self,
+        old_text: str,
+        new_text: str,
+        update_board: bool = True,
+    ) -> Dict[str, Any]:
+        """Learn proper-noun correction from a transcript edit and optionally fix existing canvas objects."""
+        old_clean = (old_text or "").strip()
+        new_clean = (new_text or "").strip()
+        learned_pairs = self.glossary.learn_from_edit(old_clean, new_clean, force=True)
+
+        # Update matching history entry (latest first)
+        for i in range(len(self.board.transcript_history) - 1, -1, -1):
+            if self.board.transcript_history[i] == old_clean:
+                self.board.transcript_history[i] = new_clean
+                break
+
+        board_updated = 0
+        if update_board and learned_pairs:
+            board_updated = await self.apply_pairs_to_board(learned_pairs)
+
+        learned_payload = [{"wrong": w, "right": r} for w, r in learned_pairs]
+        await self.broadcast(
+            {
+                "type": "glossary_updated",
+                "glossary": self.glossary.to_dict(),
+                "learned": learned_payload,
+            }
+        )
+        return {
+            "ok": True,
+            "learned": learned_payload,
+            "board_updated": board_updated,
+            "glossary": self.glossary.to_dict(),
+        }
 
     async def delete_object(self, target: str, is_group: bool = False) -> Optional[Dict[str, Any]]:
         raw: Dict[str, Any] = {"op": "delete"}
@@ -332,29 +469,35 @@ class SessionHub:
             ev = self._local_stt_session.flush()
             self._local_stt_session = None
             if ev and ev.text:
-                self.enqueue_utterance(ev.text, source="voice")
+                fixed, _ = self.glossary.apply_to_text(ev.text)
+                self.enqueue_utterance(fixed, source="voice")
 
     async def _dispatch_stt_events(self, events: List[STTEvent], auto_draw: bool = True) -> None:
         for ev in events:
             if ev.kind == "partial":
+                fixed, _ = self.glossary.apply_to_text(ev.text)
+                fixed_buf, _ = self.glossary.apply_to_text(ev.full_buffer)
                 await self.broadcast(
                     {
                         "type": "stt_partial",
-                        "text": ev.text,
-                        "full_buffer": ev.full_buffer,
+                        "text": fixed,
+                        "full_buffer": fixed_buf,
                         "latency_ms": ev.latency_ms,
                     }
                 )
             elif ev.kind == "final" and ev.text:
+                fixed, applied = self.glossary.apply_to_text(ev.text)
                 await self.broadcast(
                     {
                         "type": "stt_final",
-                        "text": ev.text,
+                        "text": fixed,
+                        "raw_text": ev.text,
+                        "corrected": [{"wrong": w, "right": r} for w, r in applied],
                         "reason": ev.reason,
                     }
                 )
                 if auto_draw:
-                    self.enqueue_utterance(ev.text, source="voice")
+                    self.enqueue_utterance(fixed, source="voice")
 
     def full_status(self) -> Dict[str, Any]:
         avail_chunks = [ms for ms, p in NEMOTRON_PROFILES.items() if (p / "encoder.int8.onnx").exists()]
@@ -503,7 +646,12 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
 
     @app.patch("/api/objects/{obj_id}")
     async def api_update_object(obj_id: str, req: ObjectUpdateRequest):
-        res = await hub.update_object(obj_id, req.patch, is_group=req.is_group)
+        res = await hub.update_object(
+            obj_id,
+            req.patch,
+            is_group=req.is_group,
+            learn_glossary=req.learn_glossary,
+        )
         if res is None:
             raise HTTPException(status_code=404, detail=f"Object not found: {obj_id}")
         return {"ok": True, "event": res, "total_ops": len(hub.board.ops)}
@@ -514,6 +662,41 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
         if res is None:
             raise HTTPException(status_code=404, detail=f"Object not found: {obj_id}")
         return {"ok": True, "event": res, "total_ops": len(hub.board.ops)}
+
+    @app.get("/api/glossary")
+    async def api_get_glossary():
+        return hub.glossary.to_dict()
+
+    @app.post("/api/glossary")
+    async def api_add_glossary(req: GlossaryAddRequest):
+        entry = hub.glossary.upsert_term(req.canonical, aliases=req.aliases, note=req.note)
+        if entry is None:
+            raise HTTPException(status_code=400, detail="정확한 용어를 입력해 주세요.")
+        board_updated = 0
+        if req.replace_on_board and entry.aliases:
+            board_updated = await hub.apply_pairs_to_board([(a, entry.canonical) for a in entry.aliases])
+        payload = hub.glossary.to_dict()
+        await hub.broadcast({"type": "glossary_updated", "glossary": payload, "learned": []})
+        return {"ok": True, "entry": entry.__dict__, "board_updated": board_updated, "glossary": payload}
+
+    @app.delete("/api/glossary/{term_id}")
+    async def api_delete_glossary(term_id: str):
+        deleted = hub.glossary.delete_term(term_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail=f"Glossary term not found: {term_id}")
+        payload = hub.glossary.to_dict()
+        await hub.broadcast({"type": "glossary_updated", "glossary": payload, "learned": []})
+        return {"ok": True, "glossary": payload}
+
+    @app.post("/api/glossary/settings")
+    async def api_glossary_settings(req: GlossarySettingsRequest):
+        payload = hub.glossary.set_auto_learn(req.auto_learn)
+        await hub.broadcast({"type": "glossary_updated", "glossary": payload, "learned": []})
+        return payload
+
+    @app.post("/api/glossary/correct-transcript")
+    async def api_correct_transcript(req: TranscriptCorrectionRequest):
+        return await hub.correct_transcript(req.old_text, req.new_text, update_board=req.update_board)
 
     @app.post("/api/stt/test-ko")
     async def api_stt_test_ko(draw: bool = False):
@@ -536,9 +719,11 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
             _on_partial,
         )
         if res["text"]:
-            await hub.broadcast({"type": "stt_final", "text": res["text"], "reason": "test_wav"})
+            fixed, _ = hub.glossary.apply_to_text(res["text"])
+            res["text"] = fixed
+            await hub.broadcast({"type": "stt_final", "text": fixed, "reason": "test_wav"})
             if draw:
-                hub.enqueue_utterance(res["text"], source="voice")
+                hub.enqueue_utterance(fixed, source="voice")
         return res
 
     @app.post("/api/stt/upload")
@@ -555,9 +740,11 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
                 hub.config.stt_language,
             )
             if res["text"]:
-                await hub.broadcast({"type": "stt_final", "text": res["text"], "reason": "audio_file"})
+                fixed, _ = hub.glossary.apply_to_text(res["text"])
+                res["text"] = fixed
+                await hub.broadcast({"type": "stt_final", "text": fixed, "reason": "audio_file"})
                 if draw:
-                    hub.enqueue_utterance(res["text"], source="voice")
+                    hub.enqueue_utterance(fixed, source="voice")
             return res
         finally:
             try:
@@ -617,6 +804,7 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
                     "status": hub.full_status(),
                     "ops": hub.board.ops,
                     "transcripts": hub.board.transcript_history,
+                    "glossary": hub.glossary.to_dict(),
                 },
                 ensure_ascii=False,
             )
@@ -709,18 +897,34 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
                         ops = parser.feed(ndjson + "\n") + parser.flush()
                         asyncio.create_task(hub.run_direct_ops(ops, clear_first=clear_first, pacing_ms=pacing_ms))
 
+                    elif kind == "add_op":
+                        raw_op = data.get("op")
+                        if isinstance(raw_op, dict):
+                            await hub.add_manual_op(
+                                raw_op,
+                                instant=bool(data.get("instant", True)),
+                                select=bool(data.get("select", False)),
+                            )
+
                     elif kind == "update_object":
                         target = str(data.get("id") or data.get("target") or "").strip()
                         patch = data.get("patch") if isinstance(data.get("patch"), dict) else {}
                         is_group = bool(data.get("is_group", False))
+                        learn_glossary = bool(data.get("learn_glossary", True))
                         if target and patch:
-                            await hub.update_object(target, patch, is_group=is_group)
+                            await hub.update_object(target, patch, is_group=is_group, learn_glossary=learn_glossary)
 
                     elif kind == "delete_object":
                         target = str(data.get("id") or data.get("target") or "").strip()
                         is_group = bool(data.get("is_group", False))
                         if target:
                             await hub.delete_object(target, is_group=is_group)
+
+                    elif kind == "glossary_correct_transcript":
+                        old_t = str(data.get("old_text") or "").strip()
+                        new_t = str(data.get("new_text") or "").strip()
+                        if old_t and new_t and old_t != new_t:
+                            await hub.correct_transcript(old_t, new_t, update_board=bool(data.get("update_board", True)))
 
                     elif kind == "clear":
                         await hub.clear_board()

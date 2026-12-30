@@ -104,8 +104,11 @@
     return sampleSvgPathD(d, 5);
   }
 
-  function sampleLineOrArrow(op) {
+  function getLineControlPoint(op) {
     const { x1, y1, x2, y2, curve = 0 } = op;
+    if (typeof op.cpx === "number" && isFinite(op.cpx) && typeof op.cpy === "number" && isFinite(op.cpy)) {
+      return [op.cpx, op.cpy];
+    }
     const mx = (x1 + x2) / 2;
     const my = (y1 + y2) / 2;
     const dx = x2 - x1;
@@ -113,10 +116,91 @@
     const dist = Math.hypot(dx, dy) || 1;
     const nx = -dy / dist;
     const ny = dx / dist;
-    const cpx = mx + nx * curve;
-    const cpy = my + ny * curve;
+    return [mx + nx * curve, my + ny * curve];
+  }
 
-    const steps = Math.max(8, Math.min(100, Math.ceil(dist / 6)));
+  function getLineMidpointOnCurve(op) {
+    const [cpx, cpy] = getLineControlPoint(op);
+    return [
+      0.25 * op.x1 + 0.5 * cpx + 0.25 * op.x2,
+      0.25 * op.y1 + 0.5 * cpy + 0.25 * op.y2,
+    ];
+  }
+
+  function isLineCurved(op) {
+    if (!op || (op.op !== "line" && op.op !== "arrow")) return false;
+    if (typeof op.cpx === "number" && isFinite(op.cpx) && typeof op.cpy === "number" && isFinite(op.cpy)) {
+      const mx = (op.x1 + op.x2) / 2;
+      const my = (op.y1 + op.y2) / 2;
+      return Math.hypot(op.cpx - mx, op.cpy - my) > 3;
+    }
+    return Math.abs(op.curve || 0) > 3;
+  }
+
+  function simplifyPointsRDP(pts, eps = 2.0) {
+    if (!pts || pts.length <= 2) return pts || [];
+    const perpDist = (p, a, b) => {
+      const dx = b[0] - a[0];
+      const dy = b[1] - a[1];
+      const lenSq = dx * dx + dy * dy;
+      if (lenSq <= 0.0001) return Math.hypot(p[0] - a[0], p[1] - a[1]);
+      const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / lenSq));
+      return Math.hypot(p[0] - (a[0] + t * dx), p[1] - (a[1] + t * dy));
+    };
+    const rdp = (arr, start, end, out) => {
+      let maxD = 0;
+      let maxIdx = start;
+      for (let i = start + 1; i < end; i++) {
+        const d = perpDist(arr[i], arr[start], arr[end]);
+        if (d > maxD) {
+          maxD = d;
+          maxIdx = i;
+        }
+      }
+      if (maxD > eps) {
+        rdp(arr, start, maxIdx, out);
+        rdp(arr, maxIdx, end, out);
+      } else {
+        out.push(arr[end]);
+      }
+    };
+    const out = [pts[0]];
+    rdp(pts, 0, pts.length - 1, out);
+    return out;
+  }
+
+  function pointsToSmoothSvgPath(pts) {
+    if (!pts || pts.length < 2) return "";
+    const f = (v) => Number(v).toFixed(1);
+    if (pts.length === 2) {
+      return `M ${f(pts[0][0])} ${f(pts[0][1])} L ${f(pts[1][0])} ${f(pts[1][1])}`;
+    }
+    const segs = [`M ${f(pts[0][0])} ${f(pts[0][1])}`];
+    for (let i = 1; i < pts.length - 1; i++) {
+      const mx = (pts[i][0] + pts[i + 1][0]) / 2;
+      const my = (pts[i][1] + pts[i + 1][1]) / 2;
+      segs.push(`Q ${f(pts[i][0])} ${f(pts[i][1])} ${f(mx)} ${f(my)}`);
+    }
+    const last = pts[pts.length - 1];
+    segs.push(`L ${f(last[0])} ${f(last[1])}`);
+    return segs.join(" ");
+  }
+
+  function hexToSoftFill(hex) {
+    const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec((hex || "").trim());
+    if (!m) return "rgba(37, 99, 235, 0.12)";
+    return `rgba(${parseInt(m[1], 16)}, ${parseInt(m[2], 16)}, ${parseInt(m[3], 16)}, 0.13)`;
+  }
+
+  function sampleLineOrArrow(op) {
+    const { x1, y1, x2, y2 } = op;
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const dist = Math.hypot(dx, dy) || 1;
+    const [cpx, cpy] = getLineControlPoint(op);
+
+    const approxLen = Math.hypot(cpx - x1, cpy - y1) + Math.hypot(x2 - cpx, y2 - cpy);
+    const steps = Math.max(10, Math.min(120, Math.ceil(Math.max(dist, approxLen) / 6)));
     const shaft = [];
     for (let i = 0; i <= steps; i++) {
       const t = i / steps;
@@ -130,11 +214,11 @@
       return [shaft];
     }
 
-    // Tangent at end of quadratic curve
+    // Tangent at end of quadratic curve (fallback to chord if control point equals end)
     const tx = x2 - cpx;
     const ty = y2 - cpy;
-    const ang = Math.atan2(ty || dy, tx || dx);
-    const headLen = Math.min(20, Math.max(11, dist * 0.16));
+    const ang = Math.hypot(tx, ty) > 0.5 ? Math.atan2(ty, tx) : Math.atan2(dy, dx);
+    const headLen = Math.min(22, Math.max(12, Math.max(dist, approxLen * 0.7) * 0.15));
     const spread = 0.48;
     const pLeft = [x2 - headLen * Math.cos(ang - spread), y2 - headLen * Math.sin(ang - spread)];
     const pRight = [x2 - headLen * Math.cos(ang + spread), y2 - headLen * Math.sin(ang + spread)];
@@ -220,6 +304,9 @@
       this.showPenTip = true;
       this.showObjectIds = false;
       this.highlightedObjectId = null;
+      this.selectedId = null;
+      this.selectedGroup = null;
+      this.hoveredId = null;
       this.handFont = false;
       this.speed = 1.3;
       this.autoFollow = true;
@@ -233,13 +320,27 @@
       this.targetCameraY = -this.topSafePad;
       this.maxContentY = 200;
 
-      // Panning state
-      this._dragging = false;
-      this._dragStart = null;
+      // Manual whiteboard drawing tool state
+      this.tool = "select"; // select | pen | line | curve | arrow | rect | ellipse | text
+      this.drawColor = "#18181b";
+      this.drawWidth = 3.2;
+      this.drawFill = false;
+      this.drawDashed = false;
+      this._drawingDraft = null;
+      this._curveEditPreview = null; // live preview while dragging line/curve/arrow control points
+
+      // Direct mouse interaction state (pan / move / resize / curve_handle / draw)
+      this._dragMode = null;
+      this._dragState = null;
+      this._previewTransform = null; // { ids: Set, dx, dy, scale, ox, oy, badge }
+      this._instantUpdateTargets = new Set();
+      this._spacePanning = false;
       this._lastFrameTs = performance.now();
       this._penState = null; // { x, y, color, active }
 
+      this._initialized = false;
       this._resize();
+      this._initialized = true;
       window.addEventListener("resize", () => this._resize());
       this._bindInteractions();
       this._loop = this._loop.bind(this);
@@ -257,10 +358,498 @@
 
       // Compute responsive base scale so 1400px logical board fits comfortably
       this.baseScale = Math.min(1.05, Math.max(0.55, (this.viewW - 40) / LOGICAL_WIDTH));
+      if (this._initialized) {
+        this.callbacks.onViewportChange?.();
+      }
+    }
+
+    getViewportMetrics() {
+      const scale = this.baseScale * this.zoom;
+      const offsetX = (this.viewW - LOGICAL_WIDTH * scale) / 2 - this.cameraX * scale;
+      const camY = this.cameraY;
+      return { scale, offsetX, camY };
+    }
+
+    screenToBoard(clientX, clientY) {
+      const rect = this.canvas.getBoundingClientRect();
+      const sx = clientX - rect.left;
+      const sy = clientY - rect.top;
+      const { scale, offsetX, camY } = this.getViewportMetrics();
+      return [(sx - offsetX) / scale, sy / scale + camY];
+    }
+
+    boardToScreen(wx, wy) {
+      const { scale, offsetX, camY } = this.getViewportMetrics();
+      return [offsetX + wx * scale, (wy - camY) * scale];
+    }
+
+    _distPointToSegment(px, py, ax, ay, bx, by) {
+      const vx = bx - ax;
+      const vy = by - ay;
+      const lenSq = vx * vx + vy * vy;
+      if (lenSq <= 0.0001) return Math.hypot(px - ax, py - ay);
+      const t = Math.max(0, Math.min(1, ((px - ax) * vx + (py - ay) * vy) / lenSq));
+      return Math.hypot(px - (ax + t * vx), py - (ay + t * vy));
+    }
+
+    _itemContainsPoint(item, wx, wy, scale) {
+      if (!item || item.deleting || item.progress <= 0 || !item.bbox) return false;
+      const op = item.op;
+      const pad = Math.max(7, 9 / scale);
+
+      if (op.op === "line" || op.op === "arrow") {
+        const hitDist = Math.max(12, 14 / scale);
+        const shaft = item.cleanSubpaths?.[0];
+        if (shaft && shaft.length >= 2) {
+          for (let i = 1; i < shaft.length; i++) {
+            const d = this._distPointToSegment(wx, wy, shaft[i - 1][0], shaft[i - 1][1], shaft[i][0], shaft[i][1]);
+            if (d <= hitDist) return true;
+          }
+        }
+        if (item.innerText) {
+          const it = item.innerText;
+          if (
+            wx >= it.cx - it.measuredW / 2 - 8 &&
+            wx <= it.cx + it.measuredW / 2 + 8 &&
+            wy >= it.topY - 6 &&
+            wy <= it.topY + it.totalH + 6
+          ) {
+            return true;
+          }
+        }
+        return false;
+      }
+
+      if (op.op === "circle") {
+        return Math.hypot(wx - op.cx, wy - op.cy) <= op.r + pad;
+      }
+
+      if (op.op === "ellipse") {
+        const rad = -((op.rotation || 0) * Math.PI) / 180;
+        const dx = wx - op.cx;
+        const dy = wy - op.cy;
+        const lx = dx * Math.cos(rad) - dy * Math.sin(rad);
+        const ly = dx * Math.sin(rad) + dy * Math.cos(rad);
+        const rx = op.rx + pad;
+        const ry = op.ry + pad;
+        return (lx * lx) / (rx * rx) + (ly * ly) / (ry * ry) <= 1.0;
+      }
+
+      const [x1, y1, x2, y2] = item.bbox;
+      return wx >= x1 - pad && wx <= x2 + pad && wy >= y1 - pad && wy <= y2 + pad;
+    }
+
+    _hitTestItem(wx, wy) {
+      const { scale } = this.getViewportMetrics();
+      // Pass 1: non-highlight items (topmost first) so text always beats background highlight
+      for (let i = this.items.length - 1; i >= 0; i--) {
+        const item = this.items[i];
+        if (item.kind === "highlight") continue;
+        if (this._itemContainsPoint(item, wx, wy, scale)) return item;
+      }
+      // Pass 2: highlight items
+      for (let i = this.items.length - 1; i >= 0; i--) {
+        const item = this.items[i];
+        if (item.kind !== "highlight") continue;
+        if (this._itemContainsPoint(item, wx, wy, scale)) return item;
+      }
+      return null;
+    }
+
+    getSelectedItems() {
+      if (this.selectedGroup) {
+        return this.items.filter((it) => !it.deleting && it.group === this.selectedGroup);
+      }
+      if (this.selectedId) {
+        const found = this.items.find((it) => !it.deleting && it.id === this.selectedId);
+        return found ? [found] : [];
+      }
+      return [];
+    }
+
+    setTool(tool) {
+      const valid = ["select", "pen", "line", "curve", "arrow", "rect", "ellipse", "text"];
+      if (!valid.includes(tool)) return;
+      this.tool = tool;
+      this._drawingDraft = null;
+      if (tool === "pen" || tool === "text") {
+        this.clearSelection();
+      }
+      this.canvas.style.cursor = tool === "select" ? "grab" : "crosshair";
+      this.callbacks.onToolChange?.(tool);
+    }
+
+    getSingleSelectedLineItem() {
+      const sel = this.getSelectedItems();
+      if (sel.length === 1 && (sel[0].op.op === "line" || sel[0].op.op === "arrow")) {
+        return sel[0];
+      }
+      return null;
+    }
+
+    getLineHandlePositions(item) {
+      if (!item) return null;
+      const op = this._curveEditPreview && this._curveEditPreview.id === item.id
+        ? this._curveEditPreview
+        : item.op;
+      const mid = getLineMidpointOnCurve(op);
+      const cp = getLineControlPoint(op);
+      return {
+        p1: [op.x1, op.y1],
+        p2: [op.x2, op.y2],
+        mid,
+        cp,
+        curved: isLineCurved(op),
+      };
+    }
+
+    _hitTestLineHandle(wx, wy) {
+      const lineItem = this.getSingleSelectedLineItem();
+      if (!lineItem) return null;
+      const { scale } = this.getViewportMetrics();
+      const h = this.getLineHandlePositions(lineItem);
+      const hitR = Math.max(11, 14 / scale);
+      let best = null;
+      let bestDist = hitR;
+      // Check mid first on tie so bending short lines stays effortless
+      for (const key of ["mid", "p1", "p2"]) {
+        const d = Math.hypot(wx - h[key][0], wy - h[key][1]);
+        if (d <= bestDist) {
+          bestDist = d;
+          best = key;
+        }
+      }
+      return best;
+    }
+
+    canResizeSelection() {
+      const sel = this.getSelectedItems();
+      if (!sel.length) return false;
+      if (sel.length === 1 && sel[0].kind === "section") return false;
+      if (this.getSingleSelectedLineItem()) return false;
+      return true;
+    }
+
+    getSelectionBBox(includePreview = true) {
+      const sel = this.getSelectedItems();
+      if (!sel.length) return null;
+      if (includePreview && this._curveEditPreview && sel.length === 1 && sel[0].id === this._curveEditPreview.id) {
+        const pv = this._curveEditPreview;
+        const [mx, my] = getLineMidpointOnCurve(pv);
+        return [
+          Math.min(pv.x1, pv.x2, mx),
+          Math.min(pv.y1, pv.y2, my),
+          Math.max(pv.x1, pv.x2, mx),
+          Math.max(pv.y1, pv.y2, my),
+        ];
+      }
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (const it of sel) {
+        if (!it.bbox) continue;
+        if (it.bbox[0] < minX) minX = it.bbox[0];
+        if (it.bbox[1] < minY) minY = it.bbox[1];
+        if (it.bbox[2] > maxX) maxX = it.bbox[2];
+        if (it.bbox[3] > maxY) maxY = it.bbox[3];
+      }
+      if (!isFinite(minX)) return null;
+      if (includePreview && this._previewTransform) {
+        const pt = this._previewTransform;
+        const tx = (v) => pt.ox + (v - pt.ox) * pt.scale + pt.dx;
+        const ty = (v) => pt.oy + (v - pt.oy) * pt.scale + pt.dy;
+        const nx1 = tx(minX);
+        const ny1 = ty(minY);
+        const nx2 = tx(maxX);
+        const ny2 = ty(maxY);
+        return [Math.min(nx1, nx2), Math.min(ny1, ny2), Math.max(nx1, nx2), Math.max(ny1, ny2)];
+      }
+      return [minX, minY, maxX, maxY];
+    }
+
+    _getHandlePositions(bbox, scale) {
+      const pad = Math.min(10, Math.max(5, 7 / scale));
+      const [x1, y1, x2, y2] = bbox;
+      return {
+        nw: [x1 - pad, y1 - pad],
+        ne: [x2 + pad, y1 - pad],
+        sw: [x1 - pad, y2 + pad],
+        se: [x2 + pad, y2 + pad],
+      };
+    }
+
+    _hitTestHandle(wx, wy) {
+      if (!this.canResizeSelection()) return null;
+      const bbox = this.getSelectionBBox(false);
+      if (!bbox) return null;
+      const { scale } = this.getViewportMetrics();
+      const handles = this._getHandlePositions(bbox, scale);
+      const hitR = Math.max(10, 13 / scale);
+      for (const name of ["nw", "ne", "sw", "se"]) {
+        const [hx, hy] = handles[name];
+        if (Math.hypot(wx - hx, wy - hy) <= hitR) {
+          return name;
+        }
+      }
+      return null;
+    }
+
+    getSelectionInfo() {
+      const items = this.getSelectedItems();
+      if (!items.length) return null;
+      const primary = items.find((i) => i.id === this.selectedId) || items[0];
+      const bbox = this.getSelectionBBox(true);
+      if (!bbox) return null;
+      const [sx1, sy1] = this.boardToScreen(bbox[0], bbox[1]);
+      const [sx2, sy2] = this.boardToScreen(bbox[2], bbox[3]);
+      return {
+        id: primary.id,
+        group: primary.group || "",
+        isGroup: !!this.selectedGroup,
+        count: items.length,
+        op: primary.op,
+        bbox,
+        screenRect: {
+          left: sx1,
+          top: sy1,
+          right: sx2,
+          bottom: sy2,
+          width: Math.max(1, sx2 - sx1),
+          height: Math.max(1, sy2 - sy1),
+        },
+      };
+    }
+
+    selectObject(id, selectGroup = false) {
+      const item = this.items.find((it) => !it.deleting && it.id === String(id));
+      if (!item) {
+        this.clearSelection();
+        return;
+      }
+      this.selectedId = item.id;
+      this.selectedGroup = selectGroup && item.group ? item.group : null;
+      this.highlightedObjectId = this.selectedGroup || this.selectedId;
+      this.callbacks.onSelectionChange?.(this.getSelectionInfo());
+    }
+
+    toggleGroupSelection() {
+      const primary = this.items.find((it) => !it.deleting && it.id === this.selectedId);
+      if (!primary || !primary.group) return;
+      this.selectedGroup = this.selectedGroup ? null : primary.group;
+      this.highlightedObjectId = this.selectedGroup || this.selectedId;
+      this.callbacks.onSelectionChange?.(this.getSelectionInfo());
+    }
+
+    clearSelection() {
+      const had = !!(this.selectedId || this.selectedGroup);
+      this.selectedId = null;
+      this.selectedGroup = null;
+      this.highlightedObjectId = null;
+      if (had) {
+        this.callbacks.onSelectionChange?.(null);
+      }
+    }
+
+    _updateCursor(wx, wy) {
+      if (this._dragMode === "pan" || this._dragMode === "move" || this._dragMode === "curve_handle") {
+        this.canvas.style.cursor = "grabbing";
+        return;
+      }
+      if (this._dragMode === "draw") {
+        this.canvas.style.cursor = "crosshair";
+        return;
+      }
+      if (this._dragMode === "resize") {
+        const h = this._dragState?.handle;
+        this.canvas.style.cursor = h === "nw" || h === "se" ? "nwse-resize" : "nesw-resize";
+        return;
+      }
+      if (this._spacePanning) {
+        this.canvas.style.cursor = "grab";
+        return;
+      }
+      if (this.tool !== "pen" && this.tool !== "text") {
+        const lineHandle = this._hitTestLineHandle(wx, wy);
+        if (lineHandle) {
+          this.hoveredId = null;
+          this.canvas.style.cursor = "grab";
+          return;
+        }
+        const handle = this._hitTestHandle(wx, wy);
+        if (handle) {
+          this.hoveredId = null;
+          this.canvas.style.cursor = handle === "nw" || handle === "se" ? "nwse-resize" : "nesw-resize";
+          return;
+        }
+      }
+      if (this.tool !== "select") {
+        this.hoveredId = null;
+        this.canvas.style.cursor = this.tool === "text" ? "text" : "crosshair";
+        return;
+      }
+      const hit = this._hitTestItem(wx, wy);
+      this.hoveredId = hit ? hit.id : null;
+      this.canvas.style.cursor = hit ? "move" : "grab";
+    }
+
+    _buildDraftOp(draft) {
+      if (!draft) return null;
+      const stroke = draft.color || "#18181b";
+      const strokeWidth = draft.width || 3.2;
+      const dashed = !!draft.dashed;
+
+      if (draft.tool === "pen") {
+        const simp = simplifyPointsRDP(draft.points, 1.8);
+        if (simp.length < 2) return null;
+        const d = pointsToSmoothSvgPath(simp);
+        return {
+          op: "path",
+          d,
+          stroke,
+          strokeWidth,
+          fill: "none",
+          freehand: true,
+          label: "자유 드로잉",
+        };
+      }
+
+      const x1 = draft.x1, y1 = draft.y1;
+      let x2 = draft.x2, y2 = draft.y2;
+
+      if ((draft.tool === "line" || draft.tool === "arrow") && draft.shift) {
+        const dx = x2 - x1;
+        const dy = y2 - y1;
+        const dist = Math.hypot(dx, dy);
+        const snapAng = Math.round(Math.atan2(dy, dx) / (Math.PI / 12)) * (Math.PI / 12);
+        x2 = x1 + Math.cos(snapAng) * dist;
+        y2 = y1 + Math.sin(snapAng) * dist;
+      }
+
+      if ((draft.tool === "rect" || draft.tool === "ellipse") && draft.shift) {
+        const dx = x2 - x1;
+        const dy = y2 - y1;
+        const side = Math.max(Math.abs(dx), Math.abs(dy));
+        x2 = x1 + (dx >= 0 ? side : -side);
+        y2 = y1 + (dy >= 0 ? side : -side);
+      }
+
+      const dist = Math.hypot(x2 - x1, y2 - y1);
+      if (dist < 6) return null;
+
+      if (draft.tool === "line") {
+        return {
+          op: "line",
+          x1: Math.round(x1),
+          y1: Math.round(y1),
+          x2: Math.round(x2),
+          y2: Math.round(y2),
+          curve: 0,
+          stroke,
+          strokeWidth,
+          dashed,
+        };
+      }
+
+      if (draft.tool === "curve") {
+        const mx = (x1 + x2) / 2;
+        const my = (y1 + y2) / 2;
+        const dx = x2 - x1;
+        const dy = y2 - y1;
+        const nx = -dy / (dist || 1);
+        const ny = dx / (dist || 1);
+        const arch = Math.max(44, Math.min(130, dist * 0.32));
+        return {
+          op: "line",
+          x1: Math.round(x1),
+          y1: Math.round(y1),
+          x2: Math.round(x2),
+          y2: Math.round(y2),
+          cpx: Math.round(mx + nx * arch),
+          cpy: Math.round(my + ny * arch),
+          curve: 0,
+          stroke,
+          strokeWidth,
+          dashed,
+        };
+      }
+
+      if (draft.tool === "arrow") {
+        return {
+          op: "arrow",
+          x1: Math.round(x1),
+          y1: Math.round(y1),
+          x2: Math.round(x2),
+          y2: Math.round(y2),
+          curve: 0,
+          stroke,
+          strokeWidth,
+          dashed,
+        };
+      }
+
+      const minX = Math.min(x1, x2);
+      const minY = Math.min(y1, y2);
+      const w = Math.max(8, Math.abs(x2 - x1));
+      const h = Math.max(8, Math.abs(y2 - y1));
+      const fill = draft.fill ? hexToSoftFill(stroke) : "none";
+
+      if (draft.tool === "rect") {
+        return {
+          op: "rect",
+          x: Math.round(minX),
+          y: Math.round(minY),
+          w: Math.round(w),
+          h: Math.round(h),
+          radius: 10,
+          stroke,
+          strokeWidth,
+          fill,
+          dashed,
+        };
+      }
+
+      if (draft.tool === "ellipse") {
+        const cx = Math.round(minX + w / 2);
+        const cy = Math.round(minY + h / 2);
+        if (draft.shift) {
+          return {
+            op: "circle",
+            cx,
+            cy,
+            r: Math.max(4, Math.round(Math.max(w, h) / 2)),
+            stroke,
+            strokeWidth,
+            fill,
+          };
+        }
+        return {
+          op: "ellipse",
+          cx,
+          cy,
+          rx: Math.max(4, Math.round(w / 2)),
+          ry: Math.max(4, Math.round(h / 2)),
+          rotation: 0,
+          stroke,
+          strokeWidth,
+          fill,
+        };
+      }
+      return null;
     }
 
     _bindInteractions() {
       const el = this.canvas;
+
+      window.addEventListener("keydown", (e) => {
+        const inInput = ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName);
+        if (e.code === "Space" && !inInput) {
+          this._spacePanning = true;
+          if (!this._dragMode) el.style.cursor = "grab";
+        }
+      });
+      window.addEventListener("keyup", (e) => {
+        if (e.code === "Space") {
+          this._spacePanning = false;
+        }
+      });
 
       el.addEventListener(
         "wheel",
@@ -279,41 +868,397 @@
               this.cameraX += e.deltaX / scale;
             }
           }
+          this.callbacks.onViewportChange?.();
         },
         { passive: false }
       );
 
       el.addEventListener("pointerdown", (e) => {
         if (e.button !== 0 && e.button !== 1) return;
-        this._dragging = true;
-        this._dragStart = {
-          x: e.clientX,
-          y: e.clientY,
-          camX: this.cameraX,
-          camY: this.cameraY,
-        };
+        const [wx, wy] = this.screenToBoard(e.clientX, e.clientY);
+
+        // Middle mouse or Space+Drag always pans the canvas
+        if (e.button === 1 || this._spacePanning) {
+          this._dragMode = "pan";
+          this._dragState = { x: e.clientX, y: e.clientY, camX: this.cameraX, camY: this.cameraY };
+          el.setPointerCapture(e.pointerId);
+          this._updateCursor(wx, wy);
+          return;
+        }
+
+        // 1. Live handles of currently selected object work immediately (even while in arrow/curve/shape tool!)
+        if (this.tool !== "pen" && this.tool !== "text") {
+          const lineHandle = this._hitTestLineHandle(wx, wy);
+          if (lineHandle) {
+            const lineItem = this.getSingleSelectedLineItem();
+            const op = lineItem.op;
+            const [origCpx, origCpy] = getLineControlPoint(op);
+            const wasCurved = isLineCurved(op);
+            this._dragMode = "curve_handle";
+            this._dragState = {
+              id: lineItem.id,
+              handle: lineHandle,
+              origOp: { ...op },
+              origCpx,
+              origCpy,
+              wasCurved,
+              moved: false,
+            };
+            this._curveEditPreview = {
+              id: lineItem.id,
+              op: op.op,
+              x1: op.x1,
+              y1: op.y1,
+              x2: op.x2,
+              y2: op.y2,
+              cpx: wasCurved ? origCpx : null,
+              cpy: wasCurved ? origCpy : null,
+              curve: 0,
+              stroke: op.stroke,
+              strokeWidth: op.strokeWidth,
+              dashed: op.dashed,
+              opacity: op.opacity,
+              badge: lineHandle === "mid" ? "곡선 변형" : "끝점 이동",
+            };
+            el.setPointerCapture(e.pointerId);
+            this._updateCursor(wx, wy);
+            return;
+          }
+
+          const handle = this._hitTestHandle(wx, wy);
+          if (handle) {
+            const selItems = this.getSelectedItems();
+            const bbox = this.getSelectionBBox(false);
+            if (selItems.length && bbox) {
+              const [x1, y1, x2, y2] = bbox;
+              const anchorMap = { nw: [x2, y2], ne: [x1, y2], sw: [x2, y1], se: [x1, y1] };
+              const handleCornerMap = { nw: [x1, y1], ne: [x2, y1], sw: [x1, y2], se: [x2, y2] };
+              const [ax, ay] = anchorMap[handle];
+              const [hx, hy] = handleCornerMap[handle];
+              const v0x = hx - ax;
+              const v0y = hy - ay;
+              const origDiag = Math.max(12, Math.hypot(v0x, v0y));
+              this._dragMode = "resize";
+              this._dragState = {
+                handle,
+                ax,
+                ay,
+                v0x,
+                v0y,
+                origDiag,
+                scale: 1,
+                moved: false,
+                ids: new Set(selItems.map((it) => it.id)),
+                targetId: this.selectedId,
+                targetGroup: this.selectedGroup,
+              };
+              el.setPointerCapture(e.pointerId);
+              this._updateCursor(wx, wy);
+              return;
+            }
+          }
+        }
+
+        // 2. Text placement tool
+        if (this.tool === "text") {
+          const [sx, sy] = this.boardToScreen(wx, wy);
+          this.callbacks.onPlaceTextRequest?.({
+            wx: Math.round(wx),
+            wy: Math.round(wy),
+            screenX: sx,
+            screenY: sy,
+            color: this.drawColor,
+          });
+          return;
+        }
+
+        // 3. Manual Drawing Tools (pen, line, curve, arrow, rect, ellipse)
+        if (this.tool !== "select") {
+          this.clearSelection();
+          this._dragMode = "draw";
+          this._drawingDraft = {
+            tool: this.tool,
+            x1: wx,
+            y1: wy,
+            x2: wx,
+            y2: wy,
+            shift: e.shiftKey,
+            points: [[wx, wy]],
+            color: this.drawColor,
+            width: this.drawWidth,
+            fill: this.drawFill,
+            dashed: this.drawDashed,
+          };
+          this._dragState = { tool: this.tool };
+          el.setPointerCapture(e.pointerId);
+          this._updateCursor(wx, wy);
+          return;
+        }
+
+        // 4. Select mode: check direct click on any canvas object -> select & begin drag-to-move
+        const hit = this._hitTestItem(wx, wy);
+        if (hit) {
+          const keepGroup = !!(this.selectedGroup && hit.group && hit.group === this.selectedGroup);
+          const wantGroup = keepGroup || (e.shiftKey && !!hit.group);
+          this.selectedId = hit.id;
+          this.selectedGroup = wantGroup ? hit.group : null;
+          this.highlightedObjectId = this.selectedGroup || this.selectedId;
+          const selItems = this.getSelectedItems();
+          const isSingleSection = selItems.length === 1 && selItems[0].kind === "section";
+
+          this._dragMode = "move";
+          this._dragState = {
+            startWx: wx,
+            startWy: wy,
+            dx: 0,
+            dy: 0,
+            moved: false,
+            lockX: isSingleSection,
+            ids: new Set(selItems.map((it) => it.id)),
+            targetId: this.selectedId,
+            targetGroup: this.selectedGroup,
+          };
+          el.setPointerCapture(e.pointerId);
+          this.callbacks.onSelectionChange?.(this.getSelectionInfo());
+          this._updateCursor(wx, wy);
+          return;
+        }
+
+        // 5. Clicked empty canvas in Select mode -> clear selection & start panning
+        this.clearSelection();
+        this._dragMode = "pan";
+        this._dragState = { x: e.clientX, y: e.clientY, camX: this.cameraX, camY: this.cameraY };
         el.setPointerCapture(e.pointerId);
+        this._updateCursor(wx, wy);
       });
 
       el.addEventListener("pointermove", (e) => {
-        if (!this._dragging || !this._dragStart) return;
-        const scale = this.baseScale * this.zoom;
-        const dx = (e.clientX - this._dragStart.x) / scale;
-        const dy = (e.clientY - this._dragStart.y) / scale;
-        if (Math.abs(dy) > 4 || Math.abs(dx) > 4) {
-          this.setAutoFollow(false);
+        const [wx, wy] = this.screenToBoard(e.clientX, e.clientY);
+        if (!this._dragMode || !this._dragState) {
+          this._updateCursor(wx, wy);
+          return;
         }
-        this.cameraX = this._dragStart.camX - dx;
-        this.cameraY = Math.max(-this.topSafePad, this._dragStart.camY - dy);
-        this.targetCameraY = this.cameraY;
+
+        if (this._dragMode === "pan") {
+          const scale = this.baseScale * this.zoom;
+          const dx = (e.clientX - this._dragState.x) / scale;
+          const dy = (e.clientY - this._dragState.y) / scale;
+          if (Math.abs(dy) > 4 || Math.abs(dx) > 4) {
+            this.setAutoFollow(false);
+          }
+          this.cameraX = this._dragState.camX - dx;
+          this.cameraY = Math.max(-this.topSafePad, this._dragState.camY - dy);
+          this.targetCameraY = this.cameraY;
+          this.callbacks.onViewportChange?.();
+          return;
+        }
+
+        if (this._dragMode === "draw" && this._drawingDraft) {
+          const draft = this._drawingDraft;
+          if (draft.tool === "pen") {
+            const { scale } = this.getViewportMetrics();
+            const last = draft.points[draft.points.length - 1];
+            if (Math.hypot(wx - last[0], wy - last[1]) >= Math.max(2, 2.5 / scale)) {
+              draft.points.push([wx, wy]);
+            }
+          } else {
+            draft.x2 = wx;
+            draft.y2 = wy;
+            draft.shift = e.shiftKey;
+          }
+          return;
+        }
+
+        if (this._dragMode === "curve_handle" && this._curveEditPreview) {
+          const st = this._dragState;
+          const pv = this._curveEditPreview;
+          st.moved = true;
+          if (st.handle === "p1") {
+            let nx1 = wx, ny1 = wy;
+            if (e.shiftKey) {
+              const dx = nx1 - pv.x2, dy = ny1 - pv.y2;
+              const d = Math.hypot(dx, dy);
+              const ang = Math.round(Math.atan2(dy, dx) / (Math.PI / 12)) * (Math.PI / 12);
+              nx1 = pv.x2 + Math.cos(ang) * d;
+              ny1 = pv.y2 + Math.sin(ang) * d;
+            }
+            const ddx = nx1 - st.origOp.x1;
+            const ddy = ny1 - st.origOp.y1;
+            pv.x1 = Math.round(nx1);
+            pv.y1 = Math.round(ny1);
+            if (st.wasCurved) {
+              pv.cpx = Math.round(st.origCpx + ddx * 0.5);
+              pv.cpy = Math.round(st.origCpy + ddy * 0.5);
+            }
+            pv.badge = "시작점 이동";
+          } else if (st.handle === "p2") {
+            let nx2 = wx, ny2 = wy;
+            if (e.shiftKey) {
+              const dx = nx2 - pv.x1, dy = ny2 - pv.y1;
+              const d = Math.hypot(dx, dy);
+              const ang = Math.round(Math.atan2(dy, dx) / (Math.PI / 12)) * (Math.PI / 12);
+              nx2 = pv.x1 + Math.cos(ang) * d;
+              ny2 = pv.y1 + Math.sin(ang) * d;
+            }
+            const ddx = nx2 - st.origOp.x2;
+            const ddy = ny2 - st.origOp.y2;
+            pv.x2 = Math.round(nx2);
+            pv.y2 = Math.round(ny2);
+            if (st.wasCurved) {
+              pv.cpx = Math.round(st.origCpx + ddx * 0.5);
+              pv.cpy = Math.round(st.origCpy + ddy * 0.5);
+            }
+            pv.badge = "끝점 이동";
+          } else if (st.handle === "mid") {
+            const mx = (pv.x1 + pv.x2) / 2;
+            const my = (pv.y1 + pv.y2) / 2;
+            if (Math.hypot(wx - mx, wy - my) < 10) {
+              // Magnetic snap back to perfectly straight line
+              pv.cpx = null;
+              pv.cpy = null;
+              pv.curve = 0;
+              pv.badge = "직선 스냅";
+            } else {
+              // Set quadratic Bezier control point so curve passes EXACTLY through (wx, wy) at t=0.5!
+              pv.cpx = Math.round(2 * wx - mx);
+              pv.cpy = Math.round(2 * wy - my);
+              pv.curve = 0;
+              pv.badge = "곡선 변형";
+            }
+          }
+          this.callbacks.onViewportChange?.();
+          return;
+        }
+
+        if (this._dragMode === "move") {
+          const dx = this._dragState.lockX ? 0 : wx - this._dragState.startWx;
+          const dy = wy - this._dragState.startWy;
+          if (Math.hypot(dx, dy) > 2.5) {
+            this._dragState.moved = true;
+          }
+          if (this._dragState.moved) {
+            this._dragState.dx = dx;
+            this._dragState.dy = dy;
+            this._previewTransform = {
+              ids: this._dragState.ids,
+              dx,
+              dy,
+              scale: 1,
+              ox: 0,
+              oy: 0,
+              badge: `${dx >= 0 ? "+" : ""}${Math.round(dx)}, ${dy >= 0 ? "+" : ""}${Math.round(dy)}`,
+            };
+            this.callbacks.onViewportChange?.();
+          }
+          return;
+        }
+
+        if (this._dragMode === "resize") {
+          const st = this._dragState;
+          const v1x = wx - st.ax;
+          const v1y = wy - st.ay;
+          const proj = (v1x * st.v0x + v1y * st.v0y) / st.origDiag;
+          const s = Math.max(0.25, Math.min(4.0, proj / st.origDiag));
+          if (Math.abs(s - 1.0) > 0.01) {
+            st.moved = true;
+          }
+          st.scale = s;
+          this._previewTransform = {
+            ids: st.ids,
+            dx: 0,
+            dy: 0,
+            scale: s,
+            ox: st.ax,
+            oy: st.ay,
+            badge: `${s.toFixed(2)}x`,
+          };
+          this.callbacks.onViewportChange?.();
+        }
       });
 
-      const endDrag = () => {
-        this._dragging = false;
-        this._dragStart = null;
+      const finishPointer = (e) => {
+        if (!this._dragMode || !this._dragState) return;
+        const mode = this._dragMode;
+        const st = this._dragState;
+        const draft = this._drawingDraft;
+        const curvePv = this._curveEditPreview;
+        this._dragMode = null;
+        this._dragState = null;
+        this._previewTransform = null;
+        this._drawingDraft = null;
+        this._curveEditPreview = null;
+
+        if (mode === "draw" && draft) {
+          const op = this._buildDraftOp(draft);
+          if (op) {
+            const shouldSelect = draft.tool !== "pen";
+            this.callbacks.onManualDraw?.({ op, select: shouldSelect });
+          }
+        } else if (mode === "curve_handle" && st.moved && curvePv) {
+          this._instantUpdateTargets.add(st.id);
+          const patch = {
+            x1: curvePv.x1,
+            y1: curvePv.y1,
+            x2: curvePv.x2,
+            y2: curvePv.y2,
+            curve: 0,
+          };
+          if (curvePv.cpx !== null && curvePv.cpy !== null) {
+            patch.cpx = curvePv.cpx;
+            patch.cpy = curvePv.cpy;
+          } else {
+            patch.straighten = true;
+          }
+          this.callbacks.onDirectTransform?.({
+            target: st.id,
+            isGroup: false,
+            patch,
+          });
+        } else if (mode === "move" && st.moved) {
+          const rdx = Math.round(st.dx);
+          const rdy = Math.round(st.dy);
+          if (rdx !== 0 || rdy !== 0) {
+            for (const tid of st.ids) this._instantUpdateTargets.add(tid);
+            const isGroup = !!st.targetGroup;
+            this.callbacks.onDirectTransform?.({
+              target: isGroup ? st.targetGroup : st.targetId,
+              isGroup,
+              patch: { dx: rdx, dy: rdy },
+            });
+          }
+        } else if (mode === "resize" && st.moved && Math.abs(st.scale - 1.0) > 0.015) {
+          for (const tid of st.ids) this._instantUpdateTargets.add(tid);
+          const isGroup = !!st.targetGroup;
+          this.callbacks.onDirectTransform?.({
+            target: isGroup ? st.targetGroup : st.targetId,
+            isGroup,
+            patch: {
+              scale: Number(st.scale.toFixed(3)),
+              ox: Number(st.ax.toFixed(1)),
+              oy: Number(st.ay.toFixed(1)),
+            },
+          });
+        }
+
+        const [wx, wy] = this.screenToBoard(e.clientX, e.clientY);
+        this._updateCursor(wx, wy);
+        this.callbacks.onViewportChange?.();
       };
-      el.addEventListener("pointerup", endDrag);
-      el.addEventListener("pointercancel", endDrag);
+
+      el.addEventListener("pointerup", finishPointer);
+      el.addEventListener("pointercancel", finishPointer);
+
+      el.addEventListener("dblclick", (e) => {
+        if (this.tool === "pen") return;
+        const [wx, wy] = this.screenToBoard(e.clientX, e.clientY);
+        const hit = this._hitTestItem(wx, wy);
+        if (!hit) return;
+        this.selectObject(hit.id, false);
+        const info = this.getSelectionInfo();
+        if (info) {
+          this.callbacks.onInlineEditRequest?.(info);
+        }
+      });
     }
 
     setAutoFollow(flag) {
@@ -340,11 +1285,17 @@
     clear() {
       this.items = [];
       this.rawOps = [];
+      this.selectedId = null;
+      this.selectedGroup = null;
+      this.highlightedObjectId = null;
+      this.hoveredId = null;
+      this._previewTransform = null;
       this.cameraX = 0;
       this.cameraY = -this.topSafePad;
       this.targetCameraY = -this.topSafePad;
       this.maxContentY = 200;
       this._penState = null;
+      this.callbacks.onSelectionChange?.(null);
       this.callbacks.onOpsChange?.(this.rawOps);
     }
 
@@ -446,6 +1397,12 @@
           this.items = this.items.filter((it) => !it.deleting);
         }
         if (matched) {
+          if (
+            (this.selectedId && delIds.has(this.selectedId)) ||
+            (this.selectedGroup && delGroup && this.selectedGroup === delGroup)
+          ) {
+            this.clearSelection();
+          }
           this._syncRawOps();
         }
         return;
@@ -454,26 +1411,34 @@
       if (op.op === "update") {
         const resolvedList = Array.isArray(op.resolved_ops) ? op.resolved_ops : [];
         let changed = false;
+        let touchedSelected = false;
         for (const resolved of resolvedList) {
           const rid = String(resolved.id || "");
           const idx = this.items.findIndex((it) => !it.deleting && it.id === rid);
           const nextItem = this._prepareItem(resolved, idx);
           if (!nextItem) continue;
-          nextItem.progress = instant ? 1 : 0.18;
-          nextItem.done = instant;
-          nextItem.flashAlpha = instant ? 0 : 1.0;
+          const isInstantDirect = instant || this._instantUpdateTargets.delete(rid);
+          nextItem.progress = isInstantDirect ? 1 : 0.18;
+          nextItem.done = isInstantDirect;
+          nextItem.flashAlpha = instant ? 0 : isInstantDirect ? 0.35 : 1.0;
           if (idx >= 0) {
             this.items[idx] = nextItem;
           } else {
             this.items.push(nextItem);
           }
-          if (!instant && nextItem.bbox && this.autoFollow) {
+          if (!isInstantDirect && nextItem.bbox && this.autoFollow) {
             this._scrollToKeepVisible(nextItem.bbox[3]);
+          }
+          if (rid === this.selectedId || (this.selectedGroup && resolved.group === this.selectedGroup)) {
+            touchedSelected = true;
           }
           changed = true;
         }
         if (changed) {
           this._syncRawOps();
+          if (touchedSelected) {
+            this.callbacks.onSelectionChange?.(this.getSelectionInfo());
+          }
         }
         return;
       }
@@ -638,7 +1603,7 @@
       if (!rawSubpaths.length) return null;
 
       const cleanMeasure = measureSubpaths(rawSubpaths);
-      const sketchySubpaths = applyOrganicJitter(rawSubpaths, seed, 1.05);
+      const sketchySubpaths = op.freehand ? rawSubpaths : applyOrganicJitter(rawSubpaths, seed, 1.05);
       const dur = op.duration || Math.max(0.24, Math.min(1.45, cleanMeasure.total / 520));
 
       // Built-in mathematically centered text for rect / circle / ellipse / arrow / line
@@ -814,6 +1779,9 @@
       // Smooth spring camera interpolation
       if (Math.abs(this.targetCameraY - this.cameraY) > 0.4) {
         this.cameraY += (this.targetCameraY - this.cameraY) * Math.min(1, dt * 7.5);
+        if (this.selectedId) {
+          this.callbacks.onViewportChange?.();
+        }
       } else {
         this.cameraY = this.targetCameraY;
       }
@@ -884,7 +1852,20 @@
         if (item.deleting) {
           ctx.globalAlpha = Math.max(0, 1 - item.deleteProgress);
         }
-        const tip = this._drawItem(ctx, item, isExport);
+        const pt = !isExport && this._previewTransform && this._previewTransform.ids.has(item.id)
+          ? this._previewTransform
+          : null;
+        if (pt) {
+          ctx.translate(pt.ox + pt.dx, pt.oy + pt.dy);
+          ctx.scale(pt.scale, pt.scale);
+          ctx.translate(-pt.ox, -pt.oy);
+        }
+        let tip = null;
+        if (!isExport && this._curveEditPreview && this._curveEditPreview.id === item.id) {
+          this._drawLiveLinePreview(ctx, this._curveEditPreview);
+        } else {
+          tip = this._drawItem(ctx, item, isExport);
+        }
 
         // Red dissolve highlight while deleting
         if (!isExport && item.deleting && item.bbox) {
@@ -912,20 +1893,23 @@
           ctx.restore();
         }
 
-        // Hover / selected object outline from Object Inspector
-        if (
-          !isExport &&
-          !item.deleting &&
+        // Hover outline on canvas or inspector hover (when not actively selected)
+        const isPrimarySelected =
+          (this.selectedGroup && item.group === this.selectedGroup) ||
+          (!this.selectedGroup && this.selectedId && item.id === this.selectedId);
+        const isInspectorHover =
           this.highlightedObjectId &&
-          (item.id === this.highlightedObjectId || (item.group && item.group === this.highlightedObjectId)) &&
-          item.bbox
-        ) {
+          !isPrimarySelected &&
+          (item.id === this.highlightedObjectId || (item.group && item.group === this.highlightedObjectId));
+        const isCanvasHover = !this._dragMode && !isPrimarySelected && this.hoveredId === item.id;
+
+        if (!isExport && !item.deleting && (isInspectorHover || isCanvasHover) && item.bbox) {
           const [x1, y1, x2, y2] = item.bbox;
           ctx.save();
-          ctx.strokeStyle = "#2563eb";
-          ctx.fillStyle = "rgba(37, 99, 235, 0.08)";
-          ctx.lineWidth = 2;
-          ctx.setLineDash([6, 4]);
+          ctx.strokeStyle = isInspectorHover ? "#2563eb" : "rgba(37, 99, 235, 0.45)";
+          ctx.fillStyle = isInspectorHover ? "rgba(37, 99, 235, 0.08)" : "rgba(37, 99, 235, 0.03)";
+          ctx.lineWidth = isInspectorHover ? 2 : 1.5;
+          if (isInspectorHover) ctx.setLineDash([6, 4]);
           ctx.beginPath();
           ctx.roundRect(x1 - 6, y1 - 6, x2 - x1 + 12, y2 - y1 + 12, 8);
           ctx.fill();
@@ -936,6 +1920,16 @@
         if (!isExport && !item.done && !item.deleting && tip) {
           this._penState = tip;
         }
+      }
+
+      // Live manual drawing draft preview (pen, line, curve, arrow, rect, ellipse)
+      if (!isExport && this._drawingDraft) {
+        this._drawDraftPreview(ctx, this._drawingDraft, scale);
+      }
+
+      // Direct mouse selection box & interactive corner / 3-point curve handles
+      if (!isExport) {
+        this._drawSelectionChrome(ctx, scale);
       }
 
       // Optional Object ID badge overlay so users can refer to exact IDs by voice/text
@@ -954,6 +1948,234 @@
       }
 
       ctx.restore();
+      ctx.restore();
+    }
+
+    _drawLiveLinePreview(ctx, op) {
+      const subpaths = sampleLineOrArrow(op);
+      const isDark = this.theme === "dark";
+      const strokeColor = isDark ? adaptColorForDark(op.stroke) : op.stroke || "#18181b";
+      ctx.save();
+      ctx.strokeStyle = strokeColor;
+      ctx.lineWidth = op.strokeWidth || 3;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.globalAlpha = op.opacity ?? 1;
+      if (op.dashed) ctx.setLineDash([8, 6]);
+      for (const pts of subpaths) {
+        if (pts.length < 2) continue;
+        ctx.beginPath();
+        ctx.moveTo(pts[0][0], pts[0][1]);
+        for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    _drawDraftPreview(ctx, draft, scale) {
+      const isDark = this.theme === "dark";
+      const color = isDark ? adaptColorForDark(draft.color) : draft.color || "#18181b";
+      ctx.save();
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+
+      if (draft.tool === "pen") {
+        const pts = draft.points;
+        if (pts.length >= 2) {
+          ctx.strokeStyle = color;
+          ctx.lineWidth = draft.width || 3.2;
+          ctx.beginPath();
+          ctx.moveTo(pts[0][0], pts[0][1]);
+          for (let i = 1; i < pts.length - 1; i++) {
+            const mx = (pts[i][0] + pts[i + 1][0]) / 2;
+            const my = (pts[i][1] + pts[i + 1][1]) / 2;
+            ctx.quadraticCurveTo(pts[i][0], pts[i][1], mx, my);
+          }
+          const last = pts[pts.length - 1];
+          ctx.lineTo(last[0], last[1]);
+          ctx.stroke();
+        }
+        ctx.restore();
+        return;
+      }
+
+      const op = this._buildDraftOp(draft);
+      if (!op) {
+        ctx.restore();
+        return;
+      }
+
+      if (op.op === "line" || op.op === "arrow") {
+        this._drawLiveLinePreview(ctx, op);
+        // Show subtle endpoint dots while dragging
+        const r = Math.max(4.5, 5.5 / scale);
+        ctx.fillStyle = "#ffffff";
+        ctx.strokeStyle = "#2563eb";
+        ctx.lineWidth = Math.max(1.5, 2 / scale);
+        for (const [px, py] of [[op.x1, op.y1], [op.x2, op.y2]]) {
+          ctx.beginPath();
+          ctx.arc(px, py, r, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+      } else if (op.op === "rect") {
+        if (op.fill && op.fill !== "none") {
+          ctx.fillStyle = op.fill;
+          ctx.beginPath();
+          ctx.roundRect(op.x, op.y, op.w, op.h, op.radius || 10);
+          ctx.fill();
+        }
+        ctx.strokeStyle = color;
+        ctx.lineWidth = op.strokeWidth || 3.2;
+        if (op.dashed) ctx.setLineDash([8, 6]);
+        ctx.beginPath();
+        ctx.roundRect(op.x, op.y, op.w, op.h, op.radius || 10);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        this._drawPillTag(ctx, `${Math.round(op.w)} × ${Math.round(op.h)}`, op.x + op.w, op.y + op.h + 12 / scale, scale);
+      } else if (op.op === "circle" || op.op === "ellipse") {
+        const rx = op.op === "circle" ? op.r : op.rx;
+        const ry = op.op === "circle" ? op.r : op.ry;
+        if (op.fill && op.fill !== "none") {
+          ctx.fillStyle = op.fill;
+          ctx.beginPath();
+          ctx.ellipse(op.cx, op.cy, rx, ry, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.strokeStyle = color;
+        ctx.lineWidth = op.strokeWidth || 3.2;
+        ctx.beginPath();
+        ctx.ellipse(op.cx, op.cy, rx, ry, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        this._drawPillTag(ctx, `${Math.round(rx * 2)} × ${Math.round(ry * 2)}`, op.cx + rx, op.cy + ry + 12 / scale, scale);
+      }
+      ctx.restore();
+    }
+
+    _drawPillTag(ctx, text, rightX, topY, scale) {
+      const fs = Math.max(11, 12 / scale);
+      ctx.save();
+      ctx.font = `600 ${fs}px "JetBrains Mono", Consolas, monospace`;
+      const tw = ctx.measureText(text).width;
+      const bw = tw + 14 / scale;
+      const bh = 22 / scale;
+      const bx = rightX - bw;
+      ctx.fillStyle = "rgba(15, 23, 42, 0.9)";
+      ctx.beginPath();
+      ctx.roundRect(bx, topY, bw, bh, 6 / scale);
+      ctx.fill();
+      ctx.fillStyle = "#f8fafc";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(text, bx + bw / 2, topY + bh / 2);
+      ctx.restore();
+    }
+
+    _drawSelectionChrome(ctx, scale) {
+      // Special 3-point interactive handles for single selected line / curve / arrow
+      const lineItem = this.getSingleSelectedLineItem();
+      if (lineItem) {
+        const h = this.getLineHandlePositions(lineItem);
+        const pt = this._previewTransform && this._previewTransform.ids.has(lineItem.id)
+          ? this._previewTransform
+          : null;
+        const tx = (v) => (pt ? pt.ox + (v - pt.ox) * pt.scale + pt.dx : v);
+        const ty = (v) => (pt ? pt.oy + (v - pt.oy) * pt.scale + pt.dy : v);
+        const p1 = [tx(h.p1[0]), ty(h.p1[1])];
+        const p2 = [tx(h.p2[0]), ty(h.p2[1])];
+        const mid = [tx(h.mid[0]), ty(h.mid[1])];
+
+        ctx.save();
+        // Subtle dashed chord guide while curved or bending
+        if (h.curved || this._dragMode === "curve_handle") {
+          ctx.strokeStyle = "rgba(37, 99, 235, 0.35)";
+          ctx.lineWidth = Math.max(1.2, 1.4 / scale);
+          ctx.setLineDash([5 / scale, 4 / scale]);
+          ctx.beginPath();
+          ctx.moveTo(p1[0], p1[1]);
+          ctx.lineTo(mid[0], mid[1]);
+          ctx.lineTo(p2[0], p2[1]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+
+        // Start (p1) & End (p2) endpoint handles — crisp blue-bordered white circles
+        const endR = Math.max(5.5, 6.5 / scale);
+        ctx.fillStyle = "#ffffff";
+        ctx.strokeStyle = "#2563eb";
+        ctx.lineWidth = Math.max(1.8, 2.2 / scale);
+        for (const [cx, cy] of [p1, p2]) {
+          ctx.beginPath();
+          ctx.arc(cx, cy, endR, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+
+        // Center curve-bend handle (mid) — distinct orange diamond on the curve!
+        const dia = Math.max(6.5, 7.5 / scale);
+        ctx.fillStyle = "#f97316";
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = Math.max(1.6, 2 / scale);
+        ctx.beginPath();
+        ctx.moveTo(mid[0], mid[1] - dia);
+        ctx.lineTo(mid[0] + dia, mid[1]);
+        ctx.lineTo(mid[0], mid[1] + dia);
+        ctx.lineTo(mid[0] - dia, mid[1]);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        const badgeTxt = this._curveEditPreview?.badge || this._previewTransform?.badge;
+        if (badgeTxt) {
+          this._drawPillTag(ctx, badgeTxt, Math.max(p1[0], p2[0], mid[0]) + 10 / scale, Math.max(p1[1], p2[1], mid[1]) + 14 / scale, scale);
+        }
+        ctx.restore();
+        return;
+      }
+
+      const bbox = this.getSelectionBBox(true);
+      if (!bbox) return;
+      const pad = Math.min(10, Math.max(5, 7 / scale));
+      const [x1, y1, x2, y2] = bbox;
+      const rx = x1 - pad;
+      const ry = y1 - pad;
+      const rw = x2 - x1 + pad * 2;
+      const rh = y2 - y1 + pad * 2;
+
+      ctx.save();
+      ctx.strokeStyle = "#2563eb";
+      ctx.fillStyle = "rgba(37, 99, 235, 0.05)";
+      ctx.lineWidth = Math.max(1.5, 1.8 / scale);
+      ctx.beginPath();
+      ctx.roundRect(rx, ry, rw, rh, 6 / scale);
+      ctx.fill();
+      ctx.stroke();
+
+      // 4 corner resize handles (skip for full-width section banners)
+      if (this.canResizeSelection()) {
+        const hs = Math.max(8, 10 / scale);
+        const half = hs / 2;
+        const corners = [
+          [rx, ry],
+          [rx + rw, ry],
+          [rx, ry + rh],
+          [rx + rw, ry + rh],
+        ];
+        ctx.fillStyle = "#ffffff";
+        ctx.strokeStyle = "#2563eb";
+        ctx.lineWidth = Math.max(1.5, 2 / scale);
+        for (const [cx, cy] of corners) {
+          ctx.beginPath();
+          ctx.roundRect(cx - half, cy - half, hs, hs, 2.5 / scale);
+          ctx.fill();
+          ctx.stroke();
+        }
+      }
+
+      // Live delta / scale pill badge during mouse drag
+      if (this._previewTransform?.badge) {
+        this._drawPillTag(ctx, this._previewTransform.badge, rx + rw, ry + rh + 10 / scale, scale);
+      }
       ctx.restore();
     }
 

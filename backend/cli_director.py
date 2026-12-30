@@ -113,6 +113,7 @@ SUPPORTED OPS:
    {{"op":"clear"}}
 
 LAYOUT, EDITING & TEXT-DRAWING ALIGNMENT RULES (CRITICAL):
+- PROPER NOUN GLOSSARY: If [USER_GLOSSARY] is present in the turn prompt, ALWAYS output the exact canonical spellings listed there whenever the spoken or typed input matches an alias OR sounds phonetically/contextually similar to a registered proper noun (people, companies, brands, products, domain terms).
 - EDITING EXISTING DRAWINGS: When the user asks to change, fix, recolor, move, resize, rename, or remove something ALREADY drawn in [BOARD_STATE], ALWAYS emit `update` or `delete` referencing its exact `id` or `group`! NEVER draw a duplicate copy on top of the old one!
 - Canvas X range is 60 to {canvas_width - 60}. Never draw outside x=[50, {canvas_width - 50}].
 - NEVER emit a separate "highlight" op behind text — ALWAYS use `"highlight":"#fde047"` on the `"text"` op itself!
@@ -360,6 +361,7 @@ class AgyStreamClient:
                 content = (
                     "Continue visualizing or editing objects on the same whiteboard. Do NOT use any tools. "
                     "Use `update` / `delete` with exact `id` or `group` from [BOARD_STATE] whenever asked to modify or remove existing drawings. "
+                    "If [USER_GLOSSARY] is provided, ALWAYS use its exact canonical spellings for matching or phonetically similar proper nouns. "
                     "Output ONLY valid NDJSON ops.\n\n"
                     + user_prompt
                 )
@@ -765,20 +767,28 @@ class CLIDrawingDirector:
             "stream_ready": stream_ready,
         }
 
-    def _build_turn_prompt(self, utterance: str, board: BoardState, source: str = "voice") -> str:
+    def _build_turn_prompt(
+        self,
+        utterance: str,
+        board: BoardState,
+        source: str = "voice",
+        glossary_context: str = "",
+    ) -> str:
         spatial = board.build_spatial_context()
         tag = "LIVE_SPEECH" if source == "voice" else "SCRIPT_INPUT"
-        return (
-            f"{spatial}\n\n"
-            f"[{tag}]\n{utterance.strip()}\n\n"
-            "Visualize this right now on the whiteboard. Output ONLY NDJSON drawing ops (one JSON object per line)."
-        )
+        parts = [spatial]
+        if glossary_context:
+            parts.append(glossary_context)
+        parts.append(f"[{tag}]\n{utterance.strip()}")
+        parts.append("Visualize this right now on the whiteboard. Output ONLY NDJSON drawing ops (one JSON object per line).")
+        return "\n\n".join(parts)
 
     async def stream_ops(
         self,
         utterance: str,
         board: BoardState,
         source: str = "voice",
+        glossary_context: str = "",
         on_metric: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> AsyncIterator[Dict[str, Any]]:
         """Stream normalized drawing ops in real time as the CLI emits NDJSON lines."""
@@ -787,7 +797,12 @@ class CLIDrawingDirector:
         first_op_ms: Optional[float] = None
         ops_count = 0
         parser = NDJSONStreamParser()
-        prompt = self._build_turn_prompt(utterance, board, source=source)
+        prompt = self._build_turn_prompt(
+            utterance,
+            board,
+            source=source,
+            glossary_context=glossary_context,
+        )
 
         provider = self.config.cli_provider
 

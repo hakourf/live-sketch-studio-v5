@@ -22,8 +22,24 @@
   let queuedFeedCards = [];
   let editorDirty = false;
   let selectedObjId = null;
+  let selectedIsGroup = false;
+  let selectedGroupName = "";
+  let inlineEditingId = null;
+  let inlinePlacePos = null;
+  let glossaryState = { auto_learn: true, entries: [] };
 
   // DOM refs
+  const stageWrap = $("stageWrap");
+  const canvasSelectionBar = $("canvasSelectionBar");
+  const selBarId = $("selBarId");
+  const selBarGroupBtn = $("selBarGroupBtn");
+  const selBarArrowBtn = $("selBarArrowBtn");
+  const selBarStraightBtn = $("selBarStraightBtn");
+  const selBarDashBtn = $("selBarDashBtn");
+  const selBarColor = $("selBarColor");
+  const inlineTextEditor = $("inlineTextEditor");
+  const inlineTextInput = $("inlineTextInput");
+  const inlineEditorHint = inlineTextEditor.querySelector(".inline-editor-hint");
   const orbMicBtn = $("orbMicBtn");
   const dockMicBtn = $("dockMicBtn");
   const panelMicBtn = $("panelMicBtn");
@@ -42,7 +58,8 @@
   const btnZoomReset = $("btnZoomReset");
 
   // Initialize Canvas Renderer
-  const renderer = new window.WhiteboardRenderer($("boardCanvas"), {
+  let renderer = null;
+  renderer = new window.WhiteboardRenderer($("boardCanvas"), {
     onAutoFollowChange: (following) => {
       btnResumeFollow.classList.toggle("hidden", following);
       $("chkAutoFollow").checked = following;
@@ -56,6 +73,28 @@
       if (!editorDirty && document.activeElement !== ndjsonEditor) {
         ndjsonEditor.value = ops.map((o) => JSON.stringify(o)).join("\n");
       }
+      positionCanvasOverlays();
+    },
+    onSelectionChange: (info) => {
+      syncCanvasSelectionUI(info);
+    },
+    onViewportChange: () => {
+      positionCanvasOverlays();
+    },
+    onDirectTransform: ({ target, isGroup, patch }) => {
+      wsSend({ type: "update_object", id: target, is_group: !!isGroup, patch, learn_glossary: false });
+    },
+    onInlineEditRequest: (info) => {
+      openInlineCanvasEditor(info);
+    },
+    onManualDraw: ({ op, select }) => {
+      wsSend({ type: "add_op", op, instant: true, select: !!select });
+    },
+    onPlaceTextRequest: (pos) => {
+      openInlineNewText(pos);
+    },
+    onToolChange: (tool) => {
+      syncDrawToolbarUI(tool);
     },
   });
 
@@ -194,11 +233,59 @@
     item.innerHTML = `
       <div class="feed-meta">
         <span>${srcLabel}</span>
-        <span class="feed-stat">${statLabel}</span>
+        <span class="feed-meta-right">
+          <button type="button" class="feed-fix-btn" title="오인식된 고유명사 수정 및 자동 기억">단어 교정</button>
+          <span class="feed-stat">${statLabel}</span>
+        </span>
       </div>
       <div class="feed-text"></div>
     `;
-    item.querySelector(".feed-text").textContent = utterance;
+    const textEl = item.querySelector(".feed-text");
+    textEl.textContent = utterance;
+    item.dataset.rawText = utterance;
+
+    const fixBtn = item.querySelector(".feed-fix-btn");
+    fixBtn.addEventListener("click", () => {
+      const existing = item.querySelector(".feed-fix-row");
+      if (existing) {
+        existing.remove();
+        return;
+      }
+      const row = document.createElement("form");
+      row.className = "feed-fix-row";
+      row.innerHTML = `<input type="text" /><button type="submit" class="feed-fix-save">교정·기억</button>`;
+      const inp = row.querySelector("input");
+      inp.value = item.dataset.rawText || textEl.textContent || "";
+      row.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const oldText = (item.dataset.rawText || "").trim();
+        const newText = inp.value.trim();
+        if (!newText || newText === oldText) {
+          row.remove();
+          return;
+        }
+        try {
+          const res = await fetch("/api/glossary/correct-transcript", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ old_text: oldText, new_text: newText, update_board: true }),
+          }).then((r) => r.json());
+          item.dataset.rawText = newText;
+          textEl.textContent = newText;
+          row.remove();
+          if (res.glossary) renderGlossary(res.glossary);
+          if (res.board_updated > 0) {
+            showToast(`발화 교정 완료 · 캔버스 ${res.board_updated}개 객체도 함께 수정됨`);
+          }
+        } catch (err) {
+          showToast(`교정 저장 실패: ${err}`, true);
+        }
+      });
+      item.appendChild(row);
+      inp.focus();
+      inp.select();
+    });
+
     transcriptFeed.prepend(item);
     if (state === "active") {
       activeFeedCard = item;
@@ -253,6 +340,9 @@
           return;
         }
         applyStatus(msg.status);
+        if (msg.glossary) {
+          renderGlossary(msg.glossary);
+        }
         if (Array.isArray(msg.ops) && msg.ops.length > 0) {
           renderer.loadSnapshot(msg.ops);
         }
@@ -302,7 +392,10 @@
         }
         appendFeedItem(msg.utterance, msg.source, "active");
       } else if (msg.type === "draw_op") {
-        renderer.pushOp(msg.op, false);
+        renderer.pushOp(msg.op, !!msg.instant);
+        if (msg.select && msg.op?.id) {
+          renderer.selectObject(msg.op.id, false);
+        }
       } else if (msg.type === "director_done") {
         isDrawing = false;
         renderer.setThinkingPreview(null);
@@ -316,6 +409,14 @@
           if (m.ops_count != null) stat.push(`${m.ops_count} ops`);
           activeFeedCard.querySelector(".feed-stat").textContent = stat.join(" · ") || "완료";
           activeFeedCard = null;
+        }
+      } else if (msg.type === "glossary_updated") {
+        if (msg.glossary) {
+          renderGlossary(msg.glossary);
+        }
+        if (Array.isArray(msg.learned) && msg.learned.length > 0) {
+          const summary = msg.learned.map((p) => `"${p.wrong}" → "${p.right}"`).join(", ");
+          showToast(`고유명사 기억됨: ${summary} (이후 자동 반영)`);
         }
       } else if (msg.type === "error") {
         isDrawing = false;
@@ -556,10 +657,66 @@
 
   window.addEventListener("keydown", (e) => {
     const inInput = ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName);
-    if (e.key === "Escape" && document.body.classList.contains("broadcast-mode")) {
-      toggleBroadcast(false);
-    } else if (!inInput && (e.key === "f" || e.key === "F")) {
-      toggleBroadcast();
+    if (e.key === "Escape") {
+      if (!inlineTextEditor.classList.contains("hidden")) {
+        closeInlineCanvasEditor();
+        return;
+      }
+      if (document.body.classList.contains("broadcast-mode")) {
+        toggleBroadcast(false);
+        return;
+      }
+      if (!inInput && renderer && renderer.tool !== "select") {
+        renderer.setTool("select");
+        return;
+      }
+      if (!inInput && selectedObjId) {
+        renderer.clearSelection();
+      }
+    } else if (!inInput && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const k = e.key.toLowerCase();
+      const toolShortcutMap = {
+        v: "select",
+        p: "pen",
+        l: "line",
+        c: "curve",
+        a: "arrow",
+        r: "rect",
+        o: "ellipse",
+        t: "text",
+      };
+      if (toolShortcutMap[k]) {
+        e.preventDefault();
+        renderer.setTool(toolShortcutMap[k]);
+        return;
+      }
+      if (k === "f") {
+        toggleBroadcast();
+        return;
+      }
+      if (selectedObjId && (e.key === "Delete" || e.key === "Backspace")) {
+        e.preventDefault();
+        const target = selectedIsGroup && selectedGroupName ? selectedGroupName : selectedObjId;
+        wsSend({ type: "delete_object", id: target, is_group: selectedIsGroup && !!selectedGroupName });
+        renderer.clearSelection();
+        return;
+      }
+      if (selectedObjId && (e.key === "Enter" || e.key === "F2")) {
+        e.preventDefault();
+        const info = renderer.getSelectionInfo();
+        if (info) openInlineCanvasEditor(info);
+        return;
+      }
+      if (selectedObjId && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) {
+        e.preventDefault();
+        const step = e.shiftKey ? 40 : 10;
+        const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
+        const dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
+        const selItems = renderer.getSelectedItems();
+        for (const it of selItems) renderer._instantUpdateTargets.add(it.id);
+        const target = selectedIsGroup && selectedGroupName ? selectedGroupName : selectedObjId;
+        wsSend({ type: "update_object", id: target, is_group: selectedIsGroup && !!selectedGroupName, patch: { dx, dy }, learn_glossary: false });
+      }
     } else if (e.altKey && (e.key === "m" || e.key === "M")) {
       e.preventDefault();
       toggleMic();
@@ -577,24 +734,268 @@
     return "#18181b";
   }
 
-  function openObjectEditor(op) {
-    if (!op || !op.id) return;
-    selectedObjId = String(op.id);
-    renderer.highlightedObjectId = selectedObjId;
-    renderer.focusObject(selectedObjId);
+  function syncCanvasSelectionUI(info) {
+    if (!info) {
+      selectedObjId = null;
+      selectedIsGroup = false;
+      selectedGroupName = "";
+      canvasSelectionBar.classList.add("hidden");
+      $("objEditBox").classList.add("hidden");
+      if (inlineEditingId) closeInlineCanvasEditor();
+      renderObjectInspector(renderer.rawOps);
+      return;
+    }
 
-    $("objEditTargetLabel").textContent = op.group ? `#${op.id} (group: ${op.group})` : `#${op.id} · ${op.op}`;
-    $("objEditText").value = op.op === "section" ? op.title || "" : op.text || "";
+    selectedObjId = info.id;
+    selectedIsGroup = !!info.isGroup;
+    selectedGroupName = info.group || "";
+
+    // Update floating selection toolbar
+    selBarId.textContent = info.isGroup
+      ? `group:${info.group} (${info.count})`
+      : `#${info.id}`;
+    if (info.group) {
+      selBarGroupBtn.classList.remove("hidden");
+      selBarGroupBtn.classList.toggle("active", !!info.isGroup);
+      selBarGroupBtn.textContent = info.isGroup ? "개별 선택" : "그룹 전체";
+    } else {
+      selBarGroupBtn.classList.add("hidden");
+    }
+    const op = info.op || {};
+    const isSingleLineOrArrow = !info.isGroup && (op.op === "line" || op.op === "arrow");
+    selBarArrowBtn.classList.toggle("hidden", !isSingleLineOrArrow);
+    if (isSingleLineOrArrow) {
+      selBarArrowBtn.classList.toggle("active", op.op === "arrow");
+      selBarArrowBtn.textContent = op.op === "arrow" ? "화살촉 ON" : "화살촉 OFF";
+      const curvedNow =
+        (typeof op.cpx === "number" && typeof op.cpy === "number" &&
+          Math.hypot(op.cpx - (op.x1 + op.x2) / 2, op.cpy - (op.y1 + op.y2) / 2) > 3) ||
+        Math.abs(op.curve || 0) > 3;
+      selBarStraightBtn.classList.toggle("hidden", !curvedNow);
+    } else {
+      selBarStraightBtn.classList.add("hidden");
+    }
+
+    const supportsDash = !info.isGroup && ["line", "arrow", "rect"].includes(op.op);
+    selBarDashBtn.classList.toggle("hidden", !supportsDash);
+    if (supportsDash) {
+      selBarDashBtn.classList.toggle("active", !!op.dashed);
+      selBarDashBtn.textContent = op.dashed ? "점선 ON" : "점선";
+    }
+
+    selBarColor.value = toHexColor(op.color || op.stroke || "#18181b");
+    canvasSelectionBar.classList.remove("hidden");
+
+    // Keep side panel object edit box synchronized
+    $("objEditTargetLabel").textContent = info.isGroup
+      ? `group:${info.group} (${info.count}개)`
+      : op.group
+        ? `#${info.id} (group: ${op.group})`
+        : `#${info.id} · ${op.op}`;
+    if (document.activeElement !== $("objEditText")) {
+      $("objEditText").value = op.op === "section" ? op.title || "" : op.text || "";
+    }
     $("objEditColor").value = toHexColor(op.color || op.stroke || "#18181b");
     $("objEditBox").classList.remove("hidden");
+
+    positionCanvasOverlays();
     renderObjectInspector(renderer.rawOps);
   }
 
+  function positionCanvasOverlays() {
+    if (!renderer) return;
+    const info = renderer.getSelectionInfo();
+    if (!info) {
+      canvasSelectionBar.classList.add("hidden");
+      return;
+    }
+    const stageW = stageWrap.clientWidth;
+    const stageH = stageWrap.clientHeight;
+    const rect = info.screenRect;
+
+    // Position floating selection bar above object (or below if near top HUD)
+    const barW = canvasSelectionBar.offsetWidth || 260;
+    const barH = canvasSelectionBar.offsetHeight || 34;
+    const idealLeft = rect.left + rect.width / 2 - barW / 2;
+    const clampedLeft = Math.max(12, Math.min(stageW - barW - 12, idealLeft));
+    let idealTop = rect.top - barH - 16;
+    if (idealTop < 88) {
+      idealTop = rect.bottom + 16;
+    }
+    const clampedTop = Math.max(14, Math.min(stageH - barH - 86, idealTop));
+    canvasSelectionBar.style.left = `${Math.round(clampedLeft)}px`;
+    canvasSelectionBar.style.top = `${Math.round(clampedTop)}px`;
+
+    // Reposition inline text editor if open
+    if (inlineEditingId && !inlineTextEditor.classList.contains("hidden")) {
+      const edW = inlineTextEditor.offsetWidth || 320;
+      const edH = inlineTextEditor.offsetHeight || 72;
+      const edLeft = Math.max(14, Math.min(stageW - edW - 14, rect.left + rect.width / 2 - edW / 2));
+      const edTop = Math.max(70, Math.min(stageH - edH - 88, rect.top + rect.height / 2 - edH / 2));
+      inlineTextEditor.style.left = `${Math.round(edLeft)}px`;
+      inlineTextEditor.style.top = `${Math.round(edTop)}px`;
+    }
+  }
+
+  function openInlineCanvasEditor(info) {
+    if (!info || !info.op) return;
+    inlinePlacePos = null;
+    inlineEditingId = info.id;
+    const op = info.op;
+    inlineTextInput.placeholder = "텍스트 수정 (고유명사 오인식 자동 학습)...";
+    if (inlineEditorHint) inlineEditorHint.textContent = "Enter: 수정 적용 + 고유명사 자동 기억 · Esc: 취소";
+    inlineTextInput.value = op.op === "section" ? op.title || "" : op.text || "";
+    inlineTextEditor.classList.remove("hidden");
+    positionCanvasOverlays();
+    setTimeout(() => {
+      inlineTextInput.focus();
+      inlineTextInput.select();
+    }, 0);
+  }
+
+  function openInlineNewText(pos) {
+    inlineEditingId = null;
+    inlinePlacePos = pos;
+    inlineTextInput.placeholder = "새 텍스트 입력 후 Enter...";
+    if (inlineEditorHint) inlineEditorHint.textContent = "Enter: 캔버스에 텍스트 추가 · Esc: 취소";
+    inlineTextInput.value = "";
+    inlineTextEditor.classList.remove("hidden");
+    const stageW = stageWrap.clientWidth;
+    const stageH = stageWrap.clientHeight;
+    const edW = inlineTextEditor.offsetWidth || 320;
+    const edH = inlineTextEditor.offsetHeight || 72;
+    const edLeft = Math.max(14, Math.min(stageW - edW - 14, pos.screenX - 20));
+    const edTop = Math.max(70, Math.min(stageH - edH - 88, pos.screenY - edH / 2));
+    inlineTextEditor.style.left = `${Math.round(edLeft)}px`;
+    inlineTextEditor.style.top = `${Math.round(edTop)}px`;
+    setTimeout(() => inlineTextInput.focus(), 0);
+  }
+
+  function closeInlineCanvasEditor() {
+    inlineEditingId = null;
+    inlinePlacePos = null;
+    inlineTextEditor.classList.add("hidden");
+  }
+
+  function commitInlineCanvasEditor() {
+    const newTxt = inlineTextInput.value.trim();
+    if (inlinePlacePos) {
+      const pos = inlinePlacePos;
+      closeInlineCanvasEditor();
+      if (!newTxt) return;
+      wsSend({
+        type: "add_op",
+        op: {
+          op: "text",
+          x: pos.wx,
+          y: pos.wy,
+          text: newTxt,
+          size: 26,
+          color: pos.color || renderer.drawColor || "#18181b",
+          bold: false,
+          align: "left",
+          valign: "middle",
+        },
+        instant: true,
+        select: true,
+      });
+      renderer.setTool("select");
+      return;
+    }
+    if (!inlineEditingId) return;
+    const oid = inlineEditingId;
+    const targetOp = renderer.rawOps.find((o) => String(o.id) === oid);
+    closeInlineCanvasEditor();
+    if (!targetOp || !newTxt) return;
+    const oldTxt = targetOp.op === "section" ? (targetOp.title || "") : (targetOp.text || "");
+    if (newTxt === oldTxt) return;
+    renderer._instantUpdateTargets.add(oid);
+    const patch = targetOp.op === "section" ? { title: newTxt } : { text: newTxt };
+    wsSend({ type: "update_object", id: oid, is_group: false, patch, learn_glossary: true });
+  }
+
+  function renderGlossary(data) {
+    if (!data) return;
+    glossaryState = {
+      auto_learn: data.auto_learn !== false,
+      entries: Array.isArray(data.entries) ? data.entries : [],
+    };
+    const entries = glossaryState.entries;
+    $("chkAutoLearnGlossary").checked = glossaryState.auto_learn;
+    $("glossaryCountTag").textContent = `${entries.length}개`;
+    const badge = $("glossaryTabBadge");
+    if (badge) {
+      badge.textContent = String(entries.length);
+      badge.classList.toggle("hidden", entries.length === 0);
+    }
+
+    const list = $("glossaryList");
+    if (!list) return;
+    list.innerHTML = "";
+    if (!entries.length) {
+      list.innerHTML =
+        '<div class="empty-hint">등록되거나 자동 학습된 고유명사가 아직 없습니다.<br/>캔버스 글자를 더블클릭해 수정하면 여기에 자동 기록됩니다.</div>';
+      return;
+    }
+
+    for (const entry of entries) {
+      const row = document.createElement("div");
+      row.className = "glossary-row";
+      const main = document.createElement("div");
+      main.className = "glossary-main";
+
+      const canonEl = document.createElement("div");
+      canonEl.className = "glossary-canon";
+      canonEl.textContent = entry.canonical;
+      main.appendChild(canonEl);
+
+      if (Array.isArray(entry.aliases) && entry.aliases.length > 0) {
+        const aliasWrap = document.createElement("div");
+        aliasWrap.className = "glossary-aliases";
+        for (const a of entry.aliases) {
+          const chip = document.createElement("span");
+          chip.className = "glossary-alias-chip";
+          chip.textContent = a;
+          aliasWrap.appendChild(chip);
+        }
+        main.appendChild(aliasWrap);
+      }
+      if (entry.note) {
+        const noteEl = document.createElement("div");
+        noteEl.className = "glossary-note";
+        noteEl.textContent = entry.note;
+        main.appendChild(noteEl);
+      }
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "obj-mini-del";
+      delBtn.title = "용어 삭제";
+      delBtn.textContent = "×";
+      delBtn.addEventListener("click", async () => {
+        try {
+          const res = await fetch(`/api/glossary/${encodeURIComponent(entry.id)}`, { method: "DELETE" }).then((r) => r.json());
+          if (res.glossary) renderGlossary(res.glossary);
+          showToast(`용어 삭제됨: ${entry.canonical}`);
+        } catch (err) {
+          showToast(`삭제 실패: ${err}`, true);
+        }
+      });
+
+      row.appendChild(main);
+      row.appendChild(delBtn);
+      list.appendChild(row);
+    }
+  }
+
+  function openObjectEditor(op) {
+    if (!op || !op.id) return;
+    renderer.selectObject(op.id, false);
+    renderer.focusObject(String(op.id));
+  }
+
   function closeObjectEditor() {
-    selectedObjId = null;
-    renderer.highlightedObjectId = null;
-    $("objEditBox").classList.add("hidden");
-    renderObjectInspector(renderer.rawOps);
+    renderer.clearSelection();
   }
 
   function renderObjectInspector(ops) {
@@ -654,6 +1055,164 @@
     $("btnPanelToggleIds").textContent = renderer.showObjectIds ? "ID 숨기기" : "ID 표시";
   }
 
+  // Floating Left Whiteboard Drawing Toolbar Events
+  function syncDrawToolbarUI(activeTool) {
+    document.querySelectorAll(".draw-tool-btn[data-tool]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.tool === activeTool);
+    });
+  }
+
+  document.querySelectorAll(".draw-tool-btn[data-tool]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      renderer.setTool(btn.dataset.tool);
+    });
+  });
+
+  function setDrawColor(hex) {
+    renderer.drawColor = hex;
+    $("drawCustomColor").value = toHexColor(hex);
+    document.querySelectorAll(".draw-swatch").forEach((sw) => {
+      sw.classList.toggle("active", sw.dataset.color?.toLowerCase() === hex.toLowerCase());
+    });
+  }
+
+  document.querySelectorAll(".draw-swatch").forEach((sw) => {
+    sw.addEventListener("click", () => setDrawColor(sw.dataset.color));
+  });
+  $("drawCustomColor").addEventListener("input", (e) => setDrawColor(e.target.value));
+
+  const widthPresets = [
+    { w: 2.0, dot: 5, label: "얇게 2px" },
+    { w: 3.5, dot: 7, label: "보통 3.5px" },
+    { w: 6.0, dot: 11, label: "굵게 6px" },
+  ];
+  let widthPresetIdx = 1;
+  $("btnDrawWidth").addEventListener("click", () => {
+    widthPresetIdx = (widthPresetIdx + 1) % widthPresets.length;
+    const preset = widthPresets[widthPresetIdx];
+    renderer.drawWidth = preset.w;
+    const dot = $("drawWidthDot");
+    dot.style.width = `${preset.dot}px`;
+    dot.style.height = `${preset.dot}px`;
+    $("btnDrawWidth").title = `선 굵기 전환 (${preset.label})`;
+  });
+
+  $("btnDrawFill").addEventListener("click", () => {
+    renderer.drawFill = !renderer.drawFill;
+    $("btnDrawFill").classList.toggle("active", renderer.drawFill);
+  });
+
+  $("btnDrawDashed").addEventListener("click", () => {
+    renderer.drawDashed = !renderer.drawDashed;
+    $("btnDrawDashed").classList.toggle("active", renderer.drawDashed);
+  });
+
+  // Floating Canvas Selection Bar & Inline Text Editor Events
+  selBarGroupBtn.addEventListener("click", () => {
+    renderer.toggleGroupSelection();
+  });
+  selBarArrowBtn.addEventListener("click", () => {
+    if (!selectedObjId) return;
+    const targetOp = renderer.rawOps.find((o) => String(o.id) === selectedObjId);
+    if (!targetOp || (targetOp.op !== "line" && targetOp.op !== "arrow")) return;
+    renderer._instantUpdateTargets.add(selectedObjId);
+    const nextOp = targetOp.op === "arrow" ? "line" : "arrow";
+    wsSend({ type: "update_object", id: selectedObjId, is_group: false, patch: { op: nextOp }, learn_glossary: false });
+  });
+  selBarStraightBtn.addEventListener("click", () => {
+    if (!selectedObjId) return;
+    renderer._instantUpdateTargets.add(selectedObjId);
+    wsSend({ type: "update_object", id: selectedObjId, is_group: false, patch: { straighten: true }, learn_glossary: false });
+  });
+  selBarDashBtn.addEventListener("click", () => {
+    if (!selectedObjId) return;
+    const targetOp = renderer.rawOps.find((o) => String(o.id) === selectedObjId);
+    if (!targetOp) return;
+    renderer._instantUpdateTargets.add(selectedObjId);
+    wsSend({ type: "update_object", id: selectedObjId, is_group: false, patch: { dashed: !targetOp.dashed }, learn_glossary: false });
+  });
+  selBarColor.addEventListener("input", (e) => {
+    if (!selectedObjId) return;
+    const newCol = e.target.value;
+    const targetOp = renderer.rawOps.find((o) => String(o.id) === selectedObjId);
+    const selItems = renderer.getSelectedItems();
+    for (const it of selItems) renderer._instantUpdateTargets.add(it.id);
+    const isGrp = selectedIsGroup && !!selectedGroupName;
+    const target = isGrp ? selectedGroupName : selectedObjId;
+    const patch = !isGrp && targetOp && ["text", "section", "highlight"].includes(targetOp.op)
+      ? { color: newCol }
+      : { color: newCol };
+    wsSend({ type: "update_object", id: target, is_group: isGrp, patch, learn_glossary: false });
+  });
+  $("selBarEditBtn").addEventListener("click", () => {
+    const info = renderer.getSelectionInfo();
+    if (info) openInlineCanvasEditor(info);
+  });
+  $("selBarDeleteBtn").addEventListener("click", () => {
+    if (!selectedObjId) return;
+    const isGrp = selectedIsGroup && !!selectedGroupName;
+    const target = isGrp ? selectedGroupName : selectedObjId;
+    wsSend({ type: "delete_object", id: target, is_group: isGrp });
+    renderer.clearSelection();
+  });
+
+  $("inlineTextSave").addEventListener("click", commitInlineCanvasEditor);
+  $("inlineTextCancel").addEventListener("click", closeInlineCanvasEditor);
+  inlineTextInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      commitInlineCanvasEditor();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      closeInlineCanvasEditor();
+    }
+  });
+
+  // Glossary panel actions
+  $("chkAutoLearnGlossary").addEventListener("change", async (e) => {
+    try {
+      const res = await fetch("/api/glossary/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ auto_learn: e.target.checked }),
+      }).then((r) => r.json());
+      renderGlossary(res);
+      showToast(e.target.checked ? "고유명사 자동 학습 켜짐" : "고유명사 자동 학습 꺼짐");
+    } catch (err) {
+      showToast(`설정 변경 실패: ${err}`, true);
+    }
+  });
+
+  $("glossaryAddForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const canonical = $("inputGlossaryCanonical").value.trim();
+    if (!canonical) {
+      showToast("정확한 고유명사를 입력해 주세요.", true);
+      return;
+    }
+    const aliasesRaw = $("inputGlossaryAliases").value.trim();
+    const aliases = aliasesRaw
+      ? aliasesRaw.split(/[,/|\n]+/).map((s) => s.trim()).filter(Boolean)
+      : [];
+    const note = $("inputGlossaryNote").value.trim();
+    const replaceOnBoard = $("chkGlossaryReplaceBoard").checked;
+    try {
+      const res = await fetch("/api/glossary", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ canonical, aliases, note, replace_on_board: replaceOnBoard }),
+      }).then((r) => r.json());
+      if (res.glossary) renderGlossary(res.glossary);
+      $("inputGlossaryCanonical").value = "";
+      $("inputGlossaryAliases").value = "";
+      $("inputGlossaryNote").value = "";
+      const extra = res.board_updated > 0 ? ` · 보드 ${res.board_updated}개 즉시 반영` : "";
+      showToast(`용어 등록됨: "${canonical}"${extra}`);
+    } catch (err) {
+      showToast(`용어 등록 실패: ${err}`, true);
+    }
+  });
+
   // Canvas dock actions
   $("btnToggleIds").addEventListener("click", toggleObjectIdsOverlay);
   $("btnPanelToggleIds").addEventListener("click", toggleObjectIdsOverlay);
@@ -672,25 +1231,36 @@
       if (targetOp && ["text", "section", "highlight"].includes(targetOp.op)) patch.color = newCol;
       else patch.stroke = newCol;
     }
-    wsSend({ type: "update_object", id: selectedObjId, patch });
+    renderer._instantUpdateTargets.add(selectedObjId);
+    wsSend({ type: "update_object", id: selectedObjId, patch, learn_glossary: true });
   });
   $("btnDeleteSelectedObj").addEventListener("click", () => {
     if (!selectedObjId) return;
-    wsSend({ type: "delete_object", id: selectedObjId });
+    const isGrp = selectedIsGroup && !!selectedGroupName;
+    const target = isGrp ? selectedGroupName : selectedObjId;
+    wsSend({ type: "delete_object", id: target, is_group: isGrp });
     closeObjectEditor();
   });
   document.querySelectorAll("[data-nudge]").forEach((btn) => {
     btn.addEventListener("click", () => {
       if (!selectedObjId) return;
       const [dx, dy] = btn.dataset.nudge.split(",").map(Number);
-      wsSend({ type: "update_object", id: selectedObjId, patch: { dx, dy } });
+      const selItems = renderer.getSelectedItems();
+      for (const it of selItems) renderer._instantUpdateTargets.add(it.id);
+      const isGrp = selectedIsGroup && !!selectedGroupName;
+      const target = isGrp ? selectedGroupName : selectedObjId;
+      wsSend({ type: "update_object", id: target, is_group: isGrp, patch: { dx, dy }, learn_glossary: false });
     });
   });
   document.querySelectorAll("[data-scale]").forEach((btn) => {
     btn.addEventListener("click", () => {
       if (!selectedObjId) return;
       const scale = Number(btn.dataset.scale);
-      wsSend({ type: "update_object", id: selectedObjId, patch: { scale } });
+      const selItems = renderer.getSelectedItems();
+      for (const it of selItems) renderer._instantUpdateTargets.add(it.id);
+      const isGrp = selectedIsGroup && !!selectedGroupName;
+      const target = isGrp ? selectedGroupName : selectedObjId;
+      wsSend({ type: "update_object", id: target, is_group: isGrp, patch: { scale }, learn_glossary: false });
     });
   });
 

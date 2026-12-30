@@ -13,7 +13,8 @@ models/
 *.pt
 *.wav
 
-# Logs, OS & editor temp files
+# Logs, local user data, OS & editor temp files
+data/
 *.log
 .DS_Store
 Thumbs.db

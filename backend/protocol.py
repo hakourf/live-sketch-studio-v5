@@ -541,6 +541,10 @@ def normalize_op(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         )
 
     if op in ("line", "arrow"):
+        cp_props: Dict[str, Any] = {}
+        if raw.get("cpx") is not None and raw.get("cpy") is not None:
+            cp_props["cpx"] = _to_float(raw.get("cpx"))
+            cp_props["cpy"] = _to_float(raw.get("cpy"))
         return _attach_meta(
             {
                 "op": op,
@@ -554,6 +558,7 @@ def normalize_op(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                 "dashed": _to_bool(raw.get("dashed"), False),
                 "opacity": opacity,
                 "label": label or inline_text,
+                **cp_props,
                 **inline_text_props,
                 **({"duration": duration} if duration > 0 else {}),
             },
@@ -574,6 +579,7 @@ def normalize_op(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                 "fill": str(fill),
                 "opacity": opacity,
                 "label": label,
+                **({"freehand": True} if _to_bool(raw.get("freehand"), False) else {}),
                 **({"duration": duration} if duration > 0 else {}),
             },
             raw,
@@ -592,6 +598,7 @@ def normalize_op(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                 "fill": str(fill),
                 "opacity": opacity,
                 "label": label,
+                **({"freehand": True} if _to_bool(raw.get("freehand"), False) else {}),
                 **({"duration": duration} if duration > 0 else {}),
             },
             raw,
@@ -634,12 +641,21 @@ def compute_op_bbox(op: Dict[str, Any]) -> Optional[Tuple[float, float, float, f
     if kind == "circle":
         return (op["cx"] - op["r"], op["cy"] - op["r"], op["cx"] + op["r"], op["cy"] + op["r"])
     if kind in ("line", "arrow"):
-        return (
-            min(op["x1"], op["x2"]),
-            min(op["y1"], op["y2"]),
-            max(op["x1"], op["x2"]),
-            max(op["y1"], op["y2"]),
-        )
+        x1, y1, x2, y2 = op["x1"], op["y1"], op["x2"], op["y2"]
+        xs = [x1, x2]
+        ys = [y1, y2]
+        if op.get("cpx") is not None and op.get("cpy") is not None:
+            cpx, cpy = op["cpx"], op["cpy"]
+            xs.append(0.25 * x1 + 0.5 * cpx + 0.25 * x2)
+            ys.append(0.25 * y1 + 0.5 * cpy + 0.25 * y2)
+        elif op.get("curve"):
+            dx, dy = x2 - x1, y2 - y1
+            dist = math.hypot(dx, dy) or 1.0
+            cpx = (x1 + x2) / 2.0 + (-dy / dist) * op["curve"]
+            cpy = (y1 + y2) / 2.0 + (dx / dist) * op["curve"]
+            xs.append(0.25 * x1 + 0.5 * cpx + 0.25 * x2)
+            ys.append(0.25 * y1 + 0.5 * cpy + 0.25 * y2)
+        return (min(xs), min(ys), max(xs), max(ys))
     if kind == "polyline":
         xs = [p[0] for p in op["points"]]
         ys = [p[1] for p in op["points"]]
@@ -726,6 +742,22 @@ def apply_patch_to_op(
         updated["rotation"] = _to_float(patch["rotation"], 0.0)
     if "curve" in patch and kind in ("line", "arrow"):
         updated["curve"] = _to_float(patch["curve"], 0.0)
+    if kind in ("line", "arrow"):
+        if "op" in patch and str(patch["op"]).lower() in ("line", "arrow"):
+            updated["op"] = str(patch["op"]).lower()
+            kind = updated["op"]
+        if patch.get("straighten"):
+            updated.pop("cpx", None)
+            updated.pop("cpy", None)
+            updated["curve"] = 0.0
+        elif "cpx" in patch or "cpy" in patch:
+            if patch.get("cpx") is None or patch.get("cpy") is None:
+                updated.pop("cpx", None)
+                updated.pop("cpy", None)
+            else:
+                updated["cpx"] = round(_to_float(patch["cpx"]), 1)
+                updated["cpy"] = round(_to_float(patch["cpy"]), 1)
+                updated["curve"] = 0.0
     if "d" in patch and kind == "path":
         updated["d"] = str(patch["d"]).strip()
     if "points" in patch and kind == "polyline":
@@ -757,7 +789,9 @@ def apply_patch_to_op(
 
     if dx != 0.0 or dy != 0.0 or scale != 1.0:
         bbox = compute_op_bbox(updated)
-        if group_origin is not None:
+        if "ox" in patch and "oy" in patch:
+            ox, oy = _to_float(patch["ox"]), _to_float(patch["oy"])
+        elif group_origin is not None:
             ox, oy = group_origin
         elif bbox is not None:
             ox, oy = (bbox[0] + bbox[2]) / 2.0, (bbox[1] + bbox[3]) / 2.0
@@ -796,6 +830,9 @@ def apply_patch_to_op(
             updated["y1"] = round(oy + (updated["y1"] - oy) * scale + dy, 1)
             updated["x2"] = round(ox + (updated["x2"] - ox) * scale + dx, 1)
             updated["y2"] = round(oy + (updated["y2"] - oy) * scale + dy, 1)
+            if updated.get("cpx") is not None and updated.get("cpy") is not None:
+                updated["cpx"] = round(ox + (updated["cpx"] - ox) * scale + dx, 1)
+                updated["cpy"] = round(oy + (updated["cpy"] - oy) * scale + dy, 1)
             if scale != 1.0 and updated.get("curve"):
                 updated["curve"] = round(updated["curve"] * scale, 1)
         elif kind == "polyline":
